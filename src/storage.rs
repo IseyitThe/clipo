@@ -1,0 +1,285 @@
+//! Settings and capture history on disk.
+//!
+//! Everything lives under `%APPDATA%\clipo\`. Files are written atomically
+//! (temp file + rename) so a crash never leaves a half-written config.
+
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+pub const CONFIG_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    System,
+    Dark,
+    Light,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFormat {
+    Png,
+    Jpeg,
+    Webp,
+    Bmp,
+}
+
+impl ImageFormat {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Webp => "webp",
+            Self::Bmp => "bmp",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::Jpeg => "JPEG",
+            Self::Webp => "WebP",
+            Self::Bmp => "BMP",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct HotkeyConfig {
+    pub capture_area: String,
+    pub capture_fullscreen: String,
+    pub open_panel: String,
+    pub record_area: String,
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            capture_area: "F10".into(),
+            capture_fullscreen: "Ctrl+F10".into(),
+            open_panel: "".into(),
+            record_area: "F9".into(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub version: u32,
+    pub language: String,
+    pub theme: ThemeMode,
+
+    pub copy_to_clipboard: bool,
+    pub save_to_file: bool,
+    pub save_dir: String,
+    pub filename_pattern: String,
+    pub image_format: ImageFormat,
+    pub jpeg_quality: u8,
+    pub include_cursor: bool,
+
+    pub play_sound: bool,
+    pub show_toast: bool,
+    pub start_with_windows: bool,
+    pub close_panel_on_focus_loss: bool,
+    pub history_limit: u32,
+
+    pub hotkeys: HotkeyConfig,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            language: "system".into(),
+            theme: ThemeMode::System,
+
+            copy_to_clipboard: true,
+            save_to_file: true,
+            save_dir: String::new(),
+            filename_pattern: "clipo_{date}_{time}".into(),
+            image_format: ImageFormat::Png,
+            jpeg_quality: 92,
+            include_cursor: true,
+
+            play_sound: true,
+            show_toast: true,
+            start_with_windows: false,
+            close_panel_on_focus_loss: true,
+            history_limit: 200,
+
+            hotkeys: HotkeyConfig::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// Folder where screenshots are written.
+    pub fn output_dir(&self) -> PathBuf {
+        if self.save_dir.trim().is_empty() {
+            default_output_dir()
+        } else {
+            PathBuf::from(self.save_dir.trim())
+        }
+    }
+
+    /// Build a file name from the pattern, e.g. `clipo_2026-12-13_14-05-33.png`.
+    pub fn file_name(&self, when: chrono_like::Stamp) -> String {
+        let mut name = self.filename_pattern.clone();
+        name = name.replace("{date}", &when.date);
+        name = name.replace("{time}", &when.time);
+        name = name.replace("{datetime}", &when.datetime());
+        if name.trim().is_empty() {
+            name = "clipo".into();
+        }
+        format!("{}.{}", name, self.image_format.extension())
+    }
+}
+
+/// The tiny bit of date formatting we need, without pulling a date crate in.
+pub mod chrono_like {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[derive(Clone, Debug)]
+    pub struct Stamp {
+        pub year: i64,
+        pub month: u32,
+        pub day: u32,
+        pub hour: u32,
+        pub minute: u32,
+        pub second: u32,
+        pub date: String,
+        pub time: String,
+        pub unix: i64,
+    }
+
+    impl Stamp {
+        pub fn now() -> Self {
+            let secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            Self::from_unix(secs)
+        }
+
+        pub fn from_unix(secs: i64) -> Self {
+            // Civil-from-days, no leap-second handling needed at this precision.
+            let days = secs.div_euclid(86_400);
+            let rem = secs.rem_euclid(86_400);
+            let z = days + 719_468;
+            let era = z.div_euclid(146_097);
+            let doe = z.rem_euclid(146_097);
+            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+            let y = yoe + era * 400;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+            let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+            let year = if m <= 2 { y + 1 } else { y };
+            let hour = (rem / 3600) as u32;
+            let minute = ((rem % 3600) / 60) as u32;
+            let second = (rem % 60) as u32;
+            Self {
+                year,
+                month: m,
+                day: d,
+                hour,
+                minute,
+                second,
+                date: format!("{year:04}-{m:02}-{d:02}"),
+                time: format!("{hour:02}-{minute:02}-{second:02}"),
+                unix: secs,
+            }
+        }
+
+        pub fn datetime(&self) -> String {
+            format!("{}_{}", self.date, self.time)
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct HistoryEntry {
+    /// Unix seconds, also the identity of the entry.
+    pub created: i64,
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+    pub size_bytes: u64,
+    pub kind: HistoryKind,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryKind {
+    Screenshot,
+    Recording,
+}
+
+pub fn config_dir() -> PathBuf {
+    dirs::config_dir()
+        .map(|p| p.join("clipo"))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn default_output_dir() -> PathBuf {
+    dirs::picture_dir()
+        .map(|p| p.join("clipo"))
+        .unwrap_or_else(|| config_dir().join("screenshots"))
+}
+
+fn settings_file() -> PathBuf {
+    config_dir().join("settings.json")
+}
+
+fn history_file() -> PathBuf {
+    config_dir().join("history.json")
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, data)?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path)
+}
+
+pub fn load_settings() -> Settings {
+    let Ok(text) = fs::read_to_string(settings_file()) else {
+        return Settings::default();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+pub fn save_settings(settings: &Settings) {
+    if let Ok(text) = serde_json::to_vec_pretty(settings) {
+        let _ = write_atomic(&settings_file(), &text);
+    }
+}
+
+pub fn load_history(limit: usize) -> VecDeque<HistoryEntry> {
+    let Ok(text) = fs::read_to_string(history_file()) else {
+        return VecDeque::new();
+    };
+    let mut items: VecDeque<HistoryEntry> = serde_json::from_str(&text).unwrap_or_default();
+    items.retain(|e| Path::new(&e.path).exists());
+    while items.len() > limit {
+        items.pop_back();
+    }
+    items
+}
+
+pub fn save_history(history: &VecDeque<HistoryEntry>) {
+    if let Ok(text) = serde_json::to_vec(history) {
+        let _ = write_atomic(&history_file(), &text);
+    }
+}
