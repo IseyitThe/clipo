@@ -1,29 +1,54 @@
-//! Tray flyout panel: a borderless Win32 window painted with Direct2D.
+//! Tray flyout: borderless Win32 window painted with Direct2D.
 //!
-//! Painting is immediate-mode. Each frame we walk the layout from the top,
-//! draw it, and record hit rectangles so clicks can be resolved afterwards.
+//! Two pages share one window: a home view with quick actions and recent
+//! captures, and a settings view. Painting is immediate-mode; clicks are
+//! resolved afterwards from the hit rectangles recorded while painting.
+//!
+//! Rule of thumb: never call Win32 from inside a `PANEL.with` borrow. Those
+//! calls can dispatch messages straight back into this file, and a re-entrant
+//! `borrow_mut` is a panic.
 
 mod render;
+mod ui;
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
-use crate::i18n::t;
-use crate::state;
-use crate::theme::{self, Palette};
+use crate::app::Command;
+use crate::storage::{Settings, ThemeMode};
+use crate::{autostart, dialogs, hotkeys, i18n, state, storage, theme};
 use render::{Font, Rect, Renderer};
+use ui::{DISPLAY_FAMILY, TEXT_FAMILY, Ui};
 
 pub const PANEL_W: f32 = 380.0;
-pub const PANEL_H: f32 = 560.0;
+pub const PANEL_H: f32 = 600.0;
 
-const CLASS: windows::core::PCWSTR = w!("clipo.panel");
+const CLASS: PCWSTR = w!("clipo.panel");
+const TIMER_ANIM: usize = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Page {
+    Home,
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Bind {
+    Area,
+    Fullscreen,
+    Panel,
+    Record,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hit {
@@ -31,7 +56,29 @@ enum Hit {
     CaptureFullscreen,
     Record,
     Settings,
+    Home,
     Close,
+    LangEn,
+    LangTr,
+    CycleTheme,
+    ThemeSystem,
+    ThemeDark,
+    ThemeLight,
+    ToggleCopy,
+    ToggleSave,
+    ToggleCursor,
+    ToggleSound,
+    ToggleToast,
+    ToggleAutostart,
+    PickFolder,
+    PatternShort,
+    PatternLong,
+    PatternPlain,
+    BindArea,
+    BindFullscreen,
+    BindPanel,
+    BindRecord,
+    ResetHotkeys,
 }
 
 pub struct Panel {
@@ -39,13 +86,27 @@ pub struct Panel {
     renderer: Renderer,
     scale: f32,
     visible: bool,
-    hover: Option<Hit>,
+    page: Page,
+    scroll: f32,
+    max_scroll: f32,
     hits: Vec<(Hit, Rect)>,
+    thumbs: std::collections::HashMap<String, Option<ID2D1Bitmap>>,
+    hover: Option<Hit>,
+    anims: ui::Anims,
+    mouse: (f32, f32),
+    open: f32,
+    last_tick: Instant,
+    base: (i32, i32),
+    listening: Option<Bind>,
 }
 
 thread_local! {
     static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) };
 }
+
+// ---------------------------------------------------------------------------
+// Lifecycle
+// ---------------------------------------------------------------------------
 
 pub fn toggle() {
     let visible = PANEL.with(|cell| {
@@ -55,9 +116,6 @@ pub fn toggle() {
         }
         slot.as_ref().map(|p| p.visible).unwrap_or(false)
     });
-
-    // Never call into Win32 while the panel cell is borrowed: those calls can
-    // dispatch window messages straight back into this module.
     if visible {
         hide();
     } else {
@@ -66,28 +124,26 @@ pub fn toggle() {
 }
 
 pub fn show() {
-    let Some((hwnd, width, height)) = PANEL.with(|cell| {
+    let Some((hwnd, width, height, base)) = PANEL.with(|cell| {
         cell.borrow().as_ref().map(|p| {
-            (
-                p.hwnd,
-                (PANEL_W * p.scale).round() as i32,
-                (PANEL_H * p.scale).round() as i32,
-            )
+            let width = (PANEL_W * p.scale).round() as i32;
+            let height = (PANEL_H * p.scale).round() as i32;
+            (p.hwnd, width, height, anchor_position(width, height))
         })
     }) else {
         return;
     };
 
-    let (x, y) = anchor_position(width, height);
     unsafe {
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
-            x,
-            y,
+            base.0,
+            base.1 + 14,
             width,
             height,
-            SWP_SHOWWINDOW,
+            SWP_SHOWWINDOW | SWP_NOACTIVATE,
         );
         let _ = SetForegroundWindow(hwnd);
     }
@@ -95,10 +151,16 @@ pub fn show() {
     PANEL.with(|cell| {
         if let Some(panel) = cell.borrow_mut().as_mut() {
             panel.visible = true;
+            panel.open = 0.0;
+            panel.base = base;
+            panel.listening = None;
+            panel.last_tick = Instant::now();
+            panel.anims = ui::Anims::new();
         }
     });
 
     unsafe {
+        SetTimer(Some(hwnd), TIMER_ANIM, 15, None);
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
 }
@@ -107,15 +169,15 @@ pub fn hide() {
     let Some(hwnd) = PANEL.with(|cell| cell.borrow().as_ref().map(|p| p.hwnd)) else {
         return;
     };
-
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
+        let _ = KillTimer(Some(hwnd), TIMER_ANIM);
     }
-
     PANEL.with(|cell| {
         if let Some(panel) = cell.borrow_mut().as_mut() {
             panel.visible = false;
             panel.hover = None;
+            panel.listening = None;
         }
     });
 }
@@ -141,19 +203,19 @@ impl Panel {
             RegisterClassW(&wc);
         });
 
-        let scale = primary_scale();
+        let scale = crate::monitor::primary().map(|m| m.scale()).unwrap_or(1.0);
         let width = (PANEL_W * scale).round() as i32;
         let height = (PANEL_H * scale).round() as i32;
-        let (x, y) = anchor_position(width, height);
+        let base = anchor_position(width, height);
 
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
                 CLASS,
                 &HSTRING::from("clipo"),
-                WS_POPUP | WS_THICKFRAME,
-                x,
-                y,
+                WS_POPUP,
+                base.0,
+                base.1,
                 width,
                 height,
                 None,
@@ -178,17 +240,31 @@ impl Panel {
             renderer,
             scale,
             visible: false,
-            hover: None,
+            page: Page::Home,
+            scroll: 0.0,
+            max_scroll: 0.0,
             hits: Vec::new(),
+            thumbs: std::collections::HashMap::new(),
+            hover: None,
+            anims: ui::Anims::new(),
+            mouse: (-1.0, -1.0),
+            open: 0.0,
+            last_tick: Instant::now(),
+            base,
+            listening: None,
         })
     }
 
-    fn phys_width(&self) -> i32 {
-        (PANEL_W * self.scale).round() as i32
-    }
-
-    fn phys_height(&self) -> i32 {
-        (PANEL_H * self.scale).round() as i32
+    fn thumb(&mut self, path: &str) -> Option<ID2D1Bitmap> {
+        if let Some(cached) = self.thumbs.get(path) {
+            return cached.clone();
+        }
+        if self.thumbs.len() > 24 {
+            self.thumbs.clear();
+        }
+        let bitmap = self.renderer.load_image(path);
+        self.thumbs.insert(path.to_string(), bitmap.clone());
+        bitmap
     }
 
     fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
@@ -203,236 +279,612 @@ impl Panel {
         let palette = palette();
         self.hits.clear();
 
+        let root = Rect::new(0.0, 0.0, PANEL_W, PANEL_H);
+        let page = self.page;
+        let scroll = self.scroll;
+        let mouse = self.mouse;
+        let listening = self.listening;
+
         self.renderer.begin();
         self.renderer.clear(palette.bg);
-        self.draw_home(palette);
-        self.renderer.end();
-    }
-
-    fn draw_home(&mut self, p: Palette) {
-        let root = Rect::new(0.0, 0.0, PANEL_W, PANEL_H);
-
-        // Header -------------------------------------------------------------
-        self.renderer.text(
-            "clipo",
-            Font::new("Segoe UI Variable Display", 21.0).bold(),
-            root.at(20.0, 18.0, 200.0, 28.0),
-            p.text,
-        );
-        self.renderer.text(
-            &t("app.tagline"),
-            Font::new("Segoe UI Variable Text", 11.5),
-            root.at(21.0, 44.0, 220.0, 18.0),
-            p.text_faint,
-        );
-
-        let close = root.at(PANEL_W - 20.0 - 28.0, 18.0, 28.0, 28.0);
-        if self.hover == Some(Hit::Close) {
-            self.renderer.fill_round(close, 8.0, p.surface);
-        }
-        self.renderer.text(
-            "✕",
-            Font::new("Segoe UI Symbol", 13.0),
-            close.at(8.0, 4.0, 20.0, 20.0),
-            p.text_muted,
-        );
-        self.hits.push((Hit::Close, close));
-
-        // Primary capture card -----------------------------------------------
-        let card = root.at(16.0, 80.0, PANEL_W - 32.0, 88.0);
-        let card_bg = if self.hover == Some(Hit::CaptureArea) {
-            p.surface_hover
-        } else {
-            p.surface
-        };
-        self.renderer.fill_round(card, 14.0, card_bg);
-        self.renderer
-            .stroke_round(card.inset(0.5), 14.0, 1.0, p.border);
-
-        let icon = card.at(16.0, 20.0, 46.0, 46.0);
-        self.renderer.fill_round(icon, 12.0, p.accent);
-        draw_crop_icon(&mut self.renderer, icon.at(13.0, 13.0, 20.0, 20.0), p.on_accent);
-
-        self.renderer.text(
-            &t("panel.capture"),
-            Font::new("Segoe UI Variable Text", 14.0).bold(),
-            card.at(78.0, 20.0, 240.0, 20.0),
-            p.text,
-        );
-        self.renderer.text(
-            &t("panel.capture_hint"),
-            Font::new("Segoe UI Variable Text", 11.5),
-            card.at(78.0, 42.0, 200.0, 30.0),
-            p.text_muted,
-        );
-
-        let key = card.at(card.width() - 66.0, 22.0, 50.0, 24.0);
-        self.renderer.fill_round(key, 7.0, p.surface_active);
-        self.renderer.text(
-            &hotkey_label("capture_area"),
-            Font::new("Segoe UI Variable Text", 10.5),
-            key.at(0.0, 5.0, 50.0, 16.0),
-            p.text_muted,
-        );
-        // Centre the key label: cheap trick, text is measured once per paint.
-        self.hits.push((Hit::CaptureArea, card));
-
-        // Secondary cards ----------------------------------------------------
-        let half = (PANEL_W - 32.0 - 12.0) / 2.0;
-        let y = 184.0;
-
-        let record = root.at(16.0, y, half, 74.0);
-        let record_bg = if self.hover == Some(Hit::Record) {
-            p.surface_hover
-        } else {
-            p.surface
-        };
-        self.renderer.fill_round(record, 14.0, record_bg);
-        self.renderer
-            .stroke_round(record.inset(0.5), 14.0, 1.0, p.border);
-        self.renderer.text(
-            &t("panel.record"),
-            Font::new("Segoe UI Variable Text", 13.0).bold(),
-            record.at(16.0, 16.0, half - 32.0, 20.0),
-            p.text,
-        );
-        self.renderer.text(
-            &t("panel.record_hint"),
-            Font::new("Segoe UI Variable Text", 10.5),
-            record.at(16.0, 38.0, half - 32.0, 28.0),
-            p.text_faint,
-        );
-        self.hits.push((Hit::Record, record));
-
-        let full = root.at(16.0 + half + 12.0, y, half, 74.0);
-        let full_bg = if self.hover == Some(Hit::CaptureFullscreen) {
-            p.surface_hover
-        } else {
-            p.surface
-        };
-        self.renderer.fill_round(full, 14.0, full_bg);
-        self.renderer
-            .stroke_round(full.inset(0.5), 14.0, 1.0, p.border);
-        self.renderer.text(
-            &t("panel.fullscreen"),
-            Font::new("Segoe UI Variable Text", 13.0).bold(),
-            full.at(16.0, 16.0, half - 32.0, 20.0),
-            p.text,
-        );
-        self.renderer.text(
-            &t("panel.fullscreen_hint"),
-            Font::new("Segoe UI Variable Text", 10.5),
-            full.at(16.0, 38.0, half - 32.0, 28.0),
-            p.text_faint,
-        );
-        self.hits.push((Hit::CaptureFullscreen, full));
-
-        // Recent -------------------------------------------------------------
-        self.renderer.text(
-            &t("panel.recent"),
-            Font::new("Segoe UI Variable Text", 11.5).bold(),
-            root.at(20.0, 282.0, 200.0, 18.0),
-            p.text_faint,
-        );
-
-        let has_history = state::with(|s| !s.history.is_empty());
-        if has_history {
-            self.draw_history(p, root);
-        } else {
-            let empty = root.at(16.0, 306.0, PANEL_W - 32.0, 150.0);
-            self.renderer.fill_round(empty, 14.0, p.surface);
-            self.renderer
-                .stroke_round(empty.inset(0.5), 14.0, 1.0, p.border);
-            let title = t("panel.empty");
-            let title_font = Font::new("Segoe UI Variable Text", 12.5).bold();
-            let (title_w, _) = self.renderer.measure(&title, &title_font, 400.0);
-            self.renderer.text(
-                &title,
-                title_font,
-                Rect::new(empty.left + (empty.width() - title_w) / 2.0, empty.top + 52.0, 320.0, 20.0),
-                p.text_muted,
-            );
-
-            let hint = t("panel.empty_hint").replace("{hotkey}", &hotkey_label("capture_area"));
-            let hint_font = Font::new("Segoe UI Variable Text", 11.0);
-            let (hint_w, _) = self.renderer.measure(&hint, &hint_font, 400.0);
-            self.renderer.text(
-                &hint,
-                hint_font,
-                Rect::new(empty.left + (empty.width() - hint_w) / 2.0, empty.top + 74.0, 320.0, 20.0),
-                p.text_faint,
-            );
-        }
-
-        // Footer -------------------------------------------------------------
-        let settings = root.at(PANEL_W - 20.0 - 28.0, PANEL_H - 44.0, 28.0, 28.0);
-        if self.hover == Some(Hit::Settings) {
-            self.renderer.fill_round(settings, 8.0, p.surface);
-        }
-        self.renderer.text(
-            "⚙",
-            Font::new("Segoe UI Symbol", 14.0),
-            settings.at(6.0, 4.0, 20.0, 20.0),
-            p.text_muted,
-        );
-        self.hits.push((Hit::Settings, settings));
-    }
-
-    fn draw_history(&mut self, p: Palette, root: Rect) {
-        let items: Vec<(String, u32, u32)> = state::with(|s| {
+        let history: Vec<(String, u32, u32)> = state::with(|s| {
             s.history
                 .iter()
                 .take(3)
                 .map(|e| (e.path.clone(), e.width, e.height))
                 .collect()
         });
+        let thumbs: Vec<Option<ID2D1Bitmap>> = if page == Page::Home {
+            history.iter().map(|(p, _, _)| self.thumb(p)).collect()
+        } else {
+            Vec::new()
+        };
 
-        let mut y = 306.0;
-        for (i, (path, w, h)) in items.iter().enumerate() {
-            let row = root.at(16.0, y, PANEL_W - 32.0, 62.0);
-            self.renderer.fill_round(row, 12.0, p.surface);
-            self.renderer
-                .stroke_round(row.inset(0.5), 12.0, 1.0, p.border);
+        let content_height = {
+            let mut ui = Ui {
+                r: &mut self.renderer,
+                p: palette,
+                hits: &mut self.hits,
+                anims: &mut self.anims,
+                mouse,
+                clip: root,
+            };
+            match page {
+                Page::Home => {
+                    draw_home(&mut ui, root, &history, &thumbs);
+                    0.0
+                }
+                Page::Settings => draw_settings(&mut ui, root, scroll, listening),
+            }
+        };
+        self.renderer.end();
 
-            let thumb = row.at(8.0, 8.0, 82.0, 46.0);
-            self.renderer.fill_round(thumb, 8.0, p.surface_active);
+        let viewport = PANEL_H - 62.0 - 16.0;
+        self.max_scroll = (content_height - viewport).max(0.0);
+    }
+
+    /// Mutate panel-local state only, and say what the caller should run next.
+    fn activate(&mut self, hit: Hit) -> Option<Hit> {
+        match hit {
+            Hit::Settings => {
+                self.page = Page::Settings;
+                self.scroll = 0.0;
+                None
+            }
+            Hit::Home => {
+                self.page = Page::Home;
+                self.scroll = 0.0;
+                None
+            }
+            Hit::BindArea => {
+                self.listening = Some(Bind::Area);
+                None
+            }
+            Hit::BindFullscreen => {
+                self.listening = Some(Bind::Fullscreen);
+                None
+            }
+            Hit::BindPanel => {
+                self.listening = Some(Bind::Panel);
+                None
+            }
+            Hit::BindRecord => {
+                self.listening = Some(Bind::Record);
+                None
+            }
+            other => Some(other),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// State helpers
+// ---------------------------------------------------------------------------
+
+fn update(f: impl FnOnce(&mut Settings)) {
+    state::with(|s| {
+        f(&mut s.settings);
+        storage::save_settings(&s.settings);
+    });
+}
+
+fn reload_hotkeys() {
+    let controller = state::with(|s| s.controller);
+    Command::ReloadHotkeys.post(controller);
+}
+
+fn invalidate() {
+    let hwnd = PANEL.with(|c| c.borrow().as_ref().map(|p| p.hwnd));
+    if let Some(hwnd) = hwnd {
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+}
+
+/// Run a settings action. Modal work lives here, outside any panel borrow.
+fn action(hit: Hit) {
+    let settings = state::with(|s| s.settings.clone());
+
+    match hit {
+        Hit::Close => {
+            hide();
+            return;
+        }
+        Hit::CaptureArea => {
+            hide();
+            Command::CaptureArea.post(state::with(|s| s.controller));
+            return;
+        }
+        Hit::CaptureFullscreen => {
+            hide();
+            Command::CaptureFullscreen.post(state::with(|s| s.controller));
+            return;
+        }
+        Hit::LangEn => {
+            update(|s| s.language = "en".into());
+            i18n::init("en");
+        }
+        Hit::LangTr => {
+            update(|s| s.language = "tr".into());
+            i18n::init("tr");
+        }
+        Hit::CycleTheme => {
+            let next = if palette().is_dark {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            };
+            update(|s| s.theme = next);
+        }
+        Hit::ThemeSystem => update(|s| s.theme = ThemeMode::System),
+        Hit::ThemeDark => update(|s| s.theme = ThemeMode::Dark),
+        Hit::ThemeLight => update(|s| s.theme = ThemeMode::Light),
+        Hit::ToggleCopy => update(|s| s.copy_to_clipboard = !s.copy_to_clipboard),
+        Hit::ToggleSave => update(|s| s.save_to_file = !s.save_to_file),
+        Hit::ToggleCursor => update(|s| s.include_cursor = !s.include_cursor),
+        Hit::ToggleSound => update(|s| s.play_sound = !s.play_sound),
+        Hit::ToggleToast => update(|s| s.show_toast = !s.show_toast),
+        Hit::ToggleAutostart => {
+            let enabled = !autostart::is_enabled();
+            autostart::set(enabled);
+            update(|s| s.start_with_windows = enabled);
+        }
+        Hit::PickFolder => {
+            let owner = PANEL.with(|c| c.borrow().as_ref().map(|p| p.hwnd).unwrap_or_default());
+            let current = settings.output_dir().to_string_lossy().to_string();
+            if let Some(path) = dialogs::pick_folder(owner, &current) {
+                update(|s| s.save_dir = path);
+            }
+        }
+        Hit::PatternShort => update(|s| s.filename_pattern = "clipo_{date}_{time}".into()),
+        Hit::PatternLong => update(|s| s.filename_pattern = "Screenshot {date} {time}".into()),
+        Hit::PatternPlain => update(|s| s.filename_pattern = "{date}_{time}".into()),
+        Hit::ResetHotkeys => {
+            update(|s| s.hotkeys = storage::HotkeyConfig::default());
+            reload_hotkeys();
+        }
+        _ => {}
+    }
+    invalidate();
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+
+fn draw_home(ui: &mut Ui<'_, Hit>, root: Rect, history: &[(String, u32, u32)], thumbs: &[Option<ID2D1Bitmap>]) {
+
+    ui.text(
+        "clipo",
+        Font::new(DISPLAY_FAMILY, 20.0).bold(),
+        root.at(20.0, 16.0, 160.0, 26.0),
+        ui.p.text,
+    );
+    let tagline = i18n::t("app.tagline");
+    ui.text(
+        &tagline,
+        Font::new(TEXT_FAMILY, 11.0),
+        root.at(21.0, 42.0, 200.0, 16.0),
+        ui.p.text_faint,
+    );
+
+    ui.glyph_button(
+        Hit::CycleTheme,
+        "g.theme",
+        root.at(PANEL_W - 20.0 - 28.0 - 34.0, 14.0, 28.0, 28.0),
+        "◐",
+    );
+    ui.glyph_button(
+        Hit::Settings,
+        "g.settings",
+        root.at(PANEL_W - 20.0 - 28.0, 14.0, 28.0, 28.0),
+        "⚙",
+    );
+
+    let shot_hotkey = hotkey_label("capture_area");
+    ui.action_card(
+        Hit::CaptureArea,
+        "card.capture",
+        root.at(16.0, 78.0, PANEL_W - 32.0, 86.0),
+        &i18n::t("panel.capture"),
+        &i18n::t("panel.capture_hint"),
+        Some(&shot_hotkey),
+        true,
+    );
+
+    let half = (PANEL_W - 32.0 - 12.0) / 2.0;
+    ui.mini_card(
+        Hit::Record,
+        "card.record",
+        root.at(16.0, 174.0, half, 84.0),
+        &i18n::t("panel.record"),
+        crate::panel::ui::MiniGlyph::Record,
+        Some(&i18n::t("panel.record_hint")),
+    );
+    ui.mini_card(
+        Hit::CaptureFullscreen,
+        "card.full",
+        root.at(16.0 + half + 12.0, 174.0, half, 84.0),
+        &i18n::t("panel.fullscreen"),
+        crate::panel::ui::MiniGlyph::Screen,
+        None,
+    );
+
+    ui.section_label(
+        root.at(20.0, 274.0, 200.0, 18.0),
+        &i18n::t("panel.recent"),
+    );
+
+    if history.is_empty() {
+        let card = root.at(16.0, 296.0, PANEL_W - 32.0, 150.0);
+        ui.card(card, 18.0);
+        ui.text_centered(
+            &i18n::t("panel.empty"),
+            Font::new(TEXT_FAMILY, 12.5).bold(),
+            card.at(0.0, 46.0, card.width(), 20.0),
+            ui.p.text_muted,
+        );
+        let hint = i18n::t("panel.empty_hint").replace("{hotkey}", &shot_hotkey);
+        ui.text_centered(
+            &hint,
+            Font::new(TEXT_FAMILY, 11.0),
+            card.at(0.0, 70.0, card.width(), 20.0),
+            ui.p.text_faint,
+        );
+    } else {
+        let mut y = 296.0;
+        for (index, (path, w, h)) in history.iter().enumerate() {
+            let row = root.at(16.0, y, PANEL_W - 32.0, 64.0);
+            ui.card(row, 16.0);
+            let thumb = row.at(8.0, 8.0, 84.0, 48.0);
+            ui.r.fill_round(thumb, 11.0, ui.p.surface_active);
+
+            match thumbs.get(index).and_then(|t| t.as_ref()) {
+                Some(bitmap) => {
+                    // Cover-fit the image inside the rounded thumbnail.
+                    let scale = (thumb.width() / *w as f32).max(thumb.height() / *h as f32);
+                    let dw = *w as f32 * scale;
+                    let dh = *h as f32 * scale;
+                    let (cx, cy) = thumb.center();
+                    let dest = Rect::new(cx - dw / 2.0, cy - dh / 2.0, dw, dh);
+                    let clipped = ui.r.push_round_clip(thumb, 11.0);
+                    ui.r.bitmap(bitmap, dest);
+                    if clipped {
+                        ui.r.pop_layer();
+                    }
+                }
+                None => {
+                    ui.text_centered("PNG", Font::new(TEXT_FAMILY, 9.5), thumb, ui.p.text_faint);
+                }
+            }
 
             let name = std::path::Path::new(path)
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            self.renderer.text(
+            ui.text(
                 &name,
-                Font::new("Segoe UI Variable Text", 12.0),
-                row.at(100.0, 14.0, row.width() - 120.0, 18.0),
-                p.text,
+                Font::new(TEXT_FAMILY, 12.0),
+                row.at(102.0, 14.0, row.width() - 122.0, 18.0),
+                ui.p.text,
             );
-            self.renderer.text(
+            ui.text(
                 &format!("{w} × {h}"),
-                Font::new("Segoe UI Variable Text", 10.5),
-                row.at(100.0, 34.0, row.width() - 120.0, 16.0),
-                p.text_faint,
+                Font::new(TEXT_FAMILY, 10.5),
+                row.at(102.0, 34.0, row.width() - 122.0, 16.0),
+                ui.p.text_faint,
             );
-            let _ = i;
-            y += 70.0;
+            y += 72.0;
         }
     }
+
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    ui.text(
+        &version,
+        Font::new(TEXT_FAMILY, 10.5),
+        root.at(20.0, PANEL_H - 30.0, 80.0, 16.0),
+        ui.p.text_faint,
+    );
+    let lang = i18n::current().to_uppercase();
+    ui.chip(
+        Rect::new(PANEL_W - 20.0 - 34.0, PANEL_H - 34.0, 34.0, 22.0),
+        &lang,
+        false,
+    );
+
 }
 
-fn draw_crop_icon(r: &mut Renderer, box_: Rect, color: theme::Rgba) {
-    let t = 1.8;
-    let arm = 7.0;
-    // Four brackets.
-    r.fill(Rect::new(box_.left, box_.top, arm, t), color);
-    r.fill(Rect::new(box_.left, box_.top, t, arm), color);
-    r.fill(Rect::new(box_.right - arm, box_.top, arm, t), color);
-    r.fill(Rect::new(box_.right - t, box_.top, t, arm), color);
-    r.fill(Rect::new(box_.left, box_.bottom - t, arm, t), color);
-    r.fill(Rect::new(box_.left, box_.bottom - arm, t, arm), color);
-    r.fill(Rect::new(box_.right - arm, box_.bottom - t, arm, t), color);
-    r.fill(Rect::new(box_.right - t, box_.bottom - arm, t, arm), color);
-    // Centre dot.
-    r.fill_round(box_.at(7.5, 7.5, 5.0, 5.0), 2.5, color);
+fn draw_settings(ui: &mut Ui<'_, Hit>, root: Rect, scroll: f32, listening: Option<Bind>) -> f32 {
+    ui.glyph_button(Hit::Home, "g.back", root.at(14.0, 14.0, 28.0, 28.0), "‹");
+    ui.text(
+        &i18n::t("settings.title"),
+        Font::new(DISPLAY_FAMILY, 16.0).bold(),
+        root.at(50.0, 16.0, 200.0, 24.0),
+        ui.p.text,
+    );
+
+    let content = Rect::new(16.0, 62.0, PANEL_W - 32.0, PANEL_H - 62.0 - 16.0);
+    ui.r.push_clip(content);
+    ui.clip = content;
+
+    let settings = state::with(|s| s.settings.clone());
+    let mut y = content.top - scroll;
+
+    y = section(ui, content, y, &i18n::t("settings.section.general"));
+
+    let row = Rect::new(content.left, y, content.width(), 54.0);
+    setting_row(ui, row, &i18n::t("settings.language"), None);
+    let seg = Rect::new(row.right - 96.0, row.top + 13.0, 96.0, 28.0);
+    let selected = if settings.language == "tr" { 1 } else { 0 };
+    ui.segmented(&[Hit::LangEn, Hit::LangTr], seg, &["EN", "TR"], selected);
+    y += 54.0;
+
+    let row = Rect::new(content.left, y, content.width(), 54.0);
+    setting_row(ui, row, &i18n::t("settings.theme"), None);
+    let seg = Rect::new(row.right - 186.0, row.top + 13.0, 186.0, 28.0);
+    let selected = match settings.theme {
+        ThemeMode::System => 0,
+        ThemeMode::Dark => 1,
+        ThemeMode::Light => 2,
+    };
+    let sys = i18n::t("settings.theme.system");
+    let dark = i18n::t("settings.theme.dark");
+    let light = i18n::t("settings.theme.light");
+    ui.segmented(
+        &[Hit::ThemeSystem, Hit::ThemeDark, Hit::ThemeLight],
+        seg,
+        &[sys.as_str(), dark.as_str(), light.as_str()],
+        selected,
+    );
+    y += 54.0;
+
+    let row = Rect::new(content.left, y, content.width(), 54.0);
+    setting_row(
+        ui,
+        row,
+        &i18n::t("settings.start_with_windows"),
+        Some(&i18n::t("settings.start_with_windows.hint")),
+    );
+    ui.toggle(
+        Hit::ToggleAutostart,
+        "h.autostart",
+        "v.autostart",
+        Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
+        autostart::is_enabled(),
+    );
+    y += 54.0;
+
+    y = section(ui, content, y, &i18n::t("settings.section.capture"));
+
+    let toggles = [
+        (
+            Hit::ToggleCopy,
+            "settings.copy_clipboard",
+            "settings.copy_clipboard.hint",
+            settings.copy_to_clipboard,
+            "h.copy",
+            "v.copy",
+        ),
+        (
+            Hit::ToggleSave,
+            "settings.save_file",
+            "settings.save_file.hint",
+            settings.save_to_file,
+            "h.save",
+            "v.save",
+        ),
+        (
+            Hit::ToggleCursor,
+            "settings.include_cursor",
+            "",
+            settings.include_cursor,
+            "h.cursor",
+            "v.cursor",
+        ),
+        (
+            Hit::ToggleSound,
+            "settings.play_sound",
+            "",
+            settings.play_sound,
+            "h.sound",
+            "v.sound",
+        ),
+        (
+            Hit::ToggleToast,
+            "settings.show_toast",
+            "",
+            settings.show_toast,
+            "h.toast",
+            "v.toast",
+        ),
+    ];
+
+    for (hit, label, hint, value, hover_key, value_key) in toggles {
+        let row = Rect::new(content.left, y, content.width(), 54.0);
+        let hint = if hint.is_empty() {
+            None
+        } else {
+            Some(i18n::t(hint))
+        };
+        setting_row(ui, row, &i18n::t(label), hint.as_deref());
+        ui.toggle(
+            hit,
+            hover_key,
+            value_key,
+            Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
+            value,
+        );
+        y += 54.0;
+    }
+
+    let row = Rect::new(content.left, y, content.width(), 62.0);
+    let folder = settings.output_dir().to_string_lossy().to_string();
+    setting_row(ui, row, &i18n::t("settings.save_dir"), Some(&folder));
+    ui.button(
+        Hit::PickFolder,
+        "b.folder",
+        Rect::new(row.right - 76.0, row.top + 16.0, 76.0, 28.0),
+        &i18n::t("settings.browse"),
+        false,
+    );
+    y += 62.0;
+
+    let row = Rect::new(content.left, y, content.width(), 62.0);
+    setting_row(
+        ui,
+        row,
+        &i18n::t("settings.filename"),
+        Some(&i18n::t("settings.filename.hint")),
+    );
+    let chips = [
+        (Hit::PatternShort, "clipo_{date}_{time}"),
+        (Hit::PatternLong, "Screenshot {date} {time}"),
+        (Hit::PatternPlain, "{date}_{time}"),
+    ];
+    let mut x = content.left;
+    for (hit, pattern) in chips {
+        let w = 10.0 + pattern.chars().count() as f32 * 6.0;
+        let chip = Rect::new(x, row.top + 36.0, w, 22.0);
+        ui.interact(hit, "chip.pattern", chip);
+        ui.chip(chip, pattern, settings.filename_pattern == pattern);
+        x += w + 6.0;
+    }
+    y += 62.0;
+
+    y = section(ui, content, y, &i18n::t("settings.section.hotkeys"));
+
+    let rows = [
+        (
+            Hit::BindArea,
+            "settings.hotkeys.capture_area",
+            settings.hotkeys.capture_area.clone(),
+            Bind::Area,
+            "b.hk.area",
+        ),
+        (
+            Hit::BindFullscreen,
+            "settings.hotkeys.capture_fullscreen",
+            settings.hotkeys.capture_fullscreen.clone(),
+            Bind::Fullscreen,
+            "b.hk.full",
+        ),
+        (
+            Hit::BindPanel,
+            "settings.hotkeys.open_panel",
+            settings.hotkeys.open_panel.clone(),
+            Bind::Panel,
+            "b.hk.panel",
+        ),
+        (
+            Hit::BindRecord,
+            "settings.hotkeys.record_area",
+            settings.hotkeys.record_area.clone(),
+            Bind::Record,
+            "b.hk.record",
+        ),
+    ];
+
+    for (hit, label, value, bind, key) in rows {
+        let row = Rect::new(content.left, y, content.width(), 50.0);
+        setting_row(ui, row, &i18n::t(label), None);
+        let active = listening == Some(bind);
+        let text = if active {
+            i18n::t("settings.hotkeys.press")
+        } else if value.trim().is_empty() {
+            i18n::t("settings.hotkeys.none")
+        } else {
+            value
+        };
+        let w = (18.0 + text.chars().count() as f32 * 7.2).max(66.0);
+        let chip = Rect::new(row.right - w, row.top + 13.0, w, 26.0);
+        ui.interact(hit, key, chip);
+        ui.chip(chip, &text, active);
+        y += 50.0;
+    }
+
+    ui.button(
+        Hit::ResetHotkeys,
+        "b.reset",
+        Rect::new(content.left, y + 8.0, 150.0, 30.0),
+        &i18n::t("settings.hotkeys.reset"),
+        false,
+    );
+    y += 52.0;
+
+    y = section(ui, content, y, &i18n::t("settings.section.about"));
+    ui.text(
+        &format!(
+            "{} {}",
+            i18n::t("settings.about.version"),
+            env!("CARGO_PKG_VERSION")
+        ),
+        Font::new(TEXT_FAMILY, 11.5),
+        Rect::new(content.left + 4.0, y, content.width(), 18.0),
+        ui.p.text_muted,
+    );
+    ui.text(
+        &i18n::t("settings.about.text"),
+        Font::new(TEXT_FAMILY, 11.0).wrapped(),
+        Rect::new(content.left + 4.0, y + 22.0, content.width() - 8.0, 40.0),
+        ui.p.text_faint,
+    );
+
+    ui.clip = root;
+    ui.r.pop_clip();
+
+    // Scroll indicator.
+    let total = (y - content.top).max(0.0);
+    let viewport = content.height();
+    if total > viewport + 1.0 {
+        let track_x = content.right + 3.0;
+        let thumb_h = (viewport * viewport / total).max(28.0);
+        let progress = (scroll / (total - viewport).max(1.0)).clamp(0.0, 1.0);
+        let thumb_y = content.top + progress * (viewport - thumb_h);
+        ui.r.fill_round(
+            Rect::new(track_x, content.top, 3.0, viewport),
+            1.5,
+            ui.p.border,
+        );
+        ui.r.fill_round(
+            Rect::new(track_x, thumb_y, 3.0, thumb_h),
+            1.5,
+            ui.p.border_strong,
+        );
+    }
+
+    y - content.top
+}
+
+fn section(ui: &mut Ui<'_, Hit>, content: Rect, y: f32, label: &str) -> f32 {
+    ui.section_label(
+        Rect::new(content.left + 4.0, y + 10.0, content.width(), 16.0),
+        label,
+    );
+    y + 34.0
+}
+
+fn setting_row(ui: &mut Ui<'_, Hit>, row: Rect, label: &str, hint: Option<&str>) {
+    let label_y = if hint.is_some() { 10.0 } else { 18.0 };
+    ui.text(
+        label,
+        Font::new(TEXT_FAMILY, 12.5),
+        row.at(4.0, label_y, row.width() - 120.0, 18.0),
+        ui.p.text,
+    );
+    if let Some(hint) = hint {
+        let mut short = hint.to_string();
+        if short.chars().count() > 46 {
+            short = short.chars().take(44).collect::<String>() + "…";
+        }
+        ui.text(
+            &short,
+            Font::new(TEXT_FAMILY, 10.5),
+            row.at(4.0, 29.0, row.width() - 100.0, 16.0),
+            ui.p.text_faint,
+        );
+    }
+    ui.divider(row.left, row.top + row.height() - 1.0, row.width());
 }
 
 fn hotkey_label(which: &str) -> String {
@@ -442,19 +894,19 @@ fn hotkey_label(which: &str) -> String {
             _ => &s.settings.hotkeys.capture_area,
         };
         if spec.trim().is_empty() {
-            t("settings.hotkeys.none")
+            i18n::t("settings.hotkeys.none")
         } else {
             spec.clone()
         }
     })
 }
 
-pub fn palette() -> Palette {
+pub fn palette() -> theme::Palette {
     let mode = state::with(|s| s.settings.theme);
     match mode {
-        crate::storage::ThemeMode::Light => theme::LIGHT,
-        crate::storage::ThemeMode::Dark => theme::DARK,
-        crate::storage::ThemeMode::System => {
+        ThemeMode::Light => theme::LIGHT,
+        ThemeMode::Dark => theme::DARK,
+        ThemeMode::System => {
             if system_light() {
                 theme::LIGHT
             } else {
@@ -468,10 +920,8 @@ fn system_light() -> bool {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     let mut value: u32 = 0;
     let mut size = std::mem::size_of::<u32>() as u32;
-    let path = windows::core::HSTRING::from(
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-    );
-    let name = windows::core::HSTRING::from("AppsUseLightTheme");
+    let path = HSTRING::from("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+    let name = HSTRING::from("AppsUseLightTheme");
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -484,12 +934,6 @@ fn system_light() -> bool {
         )
     };
     status.is_ok() && value != 0
-}
-
-fn primary_scale() -> f32 {
-    crate::monitor::primary()
-        .map(|m| m.scale())
-        .unwrap_or(1.0)
 }
 
 fn anchor_position(width: i32, height: i32) -> (i32, i32) {
@@ -506,30 +950,92 @@ fn anchor_position(width: i32, height: i32) -> (i32, i32) {
         );
     }
     let margin = 12;
-    (
-        work.right - width - margin,
-        work.bottom - height - margin,
-    )
+    (work.right - width - margin, work.bottom - height - margin)
 }
 
 unsafe fn apply_chrome(hwnd: HWND) {
     unsafe {
-        let dark = windows::core::BOOL::from(!palette().is_dark);
+        let dark = windows::core::BOOL::from(palette().is_dark);
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             &dark as *const _ as *const _,
             std::mem::size_of::<windows::core::BOOL>() as u32,
         );
-        let pref = DWMWCP_ROUND;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            &pref as *const _ as *const _,
-            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
-        );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Keyboard
+// ---------------------------------------------------------------------------
+
+enum KeyResult {
+    Ignore,
+    Redraw,
+    Close,
+}
+
+fn on_key(vk: u32) -> KeyResult {
+    let listening = PANEL.with(|c| c.borrow().as_ref().and_then(|p| p.listening));
+    let Some(bind) = listening else {
+        return if vk == 0x1B {
+            KeyResult::Close
+        } else {
+            KeyResult::Ignore
+        };
+    };
+
+    if matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C) {
+        return KeyResult::Ignore;
+    }
+    if vk == 0x1B {
+        PANEL.with(|c| {
+            if let Some(p) = c.borrow_mut().as_mut() {
+                p.listening = None;
+            }
+        });
+        return KeyResult::Redraw;
+    }
+
+    let spec = hotkeys::format(modifier_state(), vk);
+    update(|s| match bind {
+        Bind::Area => s.hotkeys.capture_area = spec.clone(),
+        Bind::Fullscreen => s.hotkeys.capture_fullscreen = spec.clone(),
+        Bind::Panel => s.hotkeys.open_panel = spec.clone(),
+        Bind::Record => s.hotkeys.record_area = spec.clone(),
+    });
+    reload_hotkeys();
+    PANEL.with(|c| {
+        if let Some(p) = c.borrow_mut().as_mut() {
+            p.listening = None;
+        }
+    });
+    KeyResult::Redraw
+}
+
+fn modifier_state() -> u32 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
+    let mut mods = 0u32;
+    unsafe {
+        if GetKeyState(0x11) < 0 {
+            mods |= MOD_CONTROL.0;
+        }
+        if GetKeyState(0x10) < 0 {
+            mods |= MOD_SHIFT.0;
+        }
+        if GetKeyState(0x12) < 0 {
+            mods |= MOD_ALT.0;
+        }
+        if GetKeyState(0x5B) < 0 || GetKeyState(0x5C) < 0 {
+            mods |= MOD_WIN.0;
+        }
+    }
+    mods
+}
+
+// ---------------------------------------------------------------------------
+// Window procedure
+// ---------------------------------------------------------------------------
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
@@ -548,23 +1054,63 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
-            WM_MOUSEMOVE => {
-                let x = (lparam.0 & 0xFFFF) as i16 as f32;
-                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-                let scale = PANEL.with(|c| c.borrow().as_ref().map(|p| p.scale).unwrap_or(1.0));
-                let hit = PANEL.with(|c| {
-                    c.borrow()
-                        .as_ref()
-                        .and_then(|p| p.hit_at(x / scale, y / scale))
-                });
-                let changed = PANEL.with(|c| {
-                    let mut guard = c.borrow_mut();
-                    match guard.as_mut() {
-                        Some(panel) if panel.hover != hit => {
-                            panel.hover = hit;
-                            true
+            WM_TIMER if wparam.0 == TIMER_ANIM => {
+                let mut apply: Option<(i32, i32, i32, i32, u8, bool)> = None;
+                PANEL.with(|cell| {
+                    if let Some(panel) = cell.borrow_mut().as_mut() {
+                        let now = Instant::now();
+                        let dt = (now - panel.last_tick).as_secs_f32().min(0.05);
+                        panel.last_tick = now;
+                        let moving = panel.anims.step(dt);
+
+                        if panel.open < 1.0 {
+                            panel.open = (panel.open + dt / 0.16).min(1.0);
                         }
-                        _ => false,
+                        let eased = ui::ease_out(panel.open);
+                        let alpha = (eased * 255.0) as u8;
+                        let offset = ((1.0 - eased) * 14.0) as i32;
+                        let width = (PANEL_W * panel.scale).round() as i32;
+                        let height = (PANEL_H * panel.scale).round() as i32;
+                        apply = Some((
+                            panel.base.0,
+                            panel.base.1 + offset,
+                            width,
+                            height,
+                            alpha,
+                            !moving && panel.open >= 1.0,
+                        ));
+                    }
+                });
+
+                if let Some((x, y, w, h, alpha, settle)) = apply {
+                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        x,
+                        y,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    if settle {
+                        let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let pos = client_point(lparam);
+                let mut changed = false;
+                PANEL.with(|cell| {
+                    if let Some(panel) = cell.borrow_mut().as_mut() {
+                        let hit = panel.hit_at(pos.0, pos.1);
+                        panel.mouse = pos;
+                        if panel.hover != hit {
+                            panel.hover = hit;
+                            changed = true;
+                        }
                     }
                 });
                 if changed {
@@ -573,37 +1119,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
-                let x = (lparam.0 & 0xFFFF) as i16 as f32;
-                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-                let (hit, controller) = PANEL.with(|c| {
-                    let guard = c.borrow();
-                    let panel = guard.as_ref();
-                    let hit = panel.and_then(|p| p.hit_at(x / p.scale, y / p.scale));
-                    (hit, state::with(|s| s.controller))
+                let pos = client_point(lparam);
+                let pending = PANEL.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let panel = guard.as_mut()?;
+                    let hit = panel.hit_at(pos.0, pos.1)?;
+                    panel.activate(hit)
                 });
-                match hit {
-                    Some(Hit::CaptureArea) => {
-                        hide();
-                        crate::app::Command::CaptureArea.post(controller);
-                    }
-                    Some(Hit::CaptureFullscreen) => {
-                        hide();
-                        crate::app::Command::CaptureFullscreen.post(controller);
-                    }
-                    Some(Hit::Close) => hide(),
-                    _ => {}
+                match pending {
+                    Some(hit) => action(hit),
+                    None => invalidate(),
                 }
                 LRESULT(0)
             }
-            WM_KEYDOWN if wparam.0 == 0x1B => {
-                hide();
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0;
+                let mut redraw = false;
+                PANEL.with(|cell| {
+                    if let Some(panel) = cell.borrow_mut().as_mut() {
+                        if panel.page == Page::Settings {
+                            panel.scroll = (panel.scroll - delta * 54.0).clamp(0.0, panel.max_scroll);
+                            redraw = true;
+                        }
+                    }
+                });
+                if redraw {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                match on_key(wparam.0 as u32) {
+                    KeyResult::Redraw => {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    KeyResult::Close => hide(),
+                    KeyResult::Ignore => {}
+                }
                 LRESULT(0)
             }
             WM_ACTIVATE => {
-                let inactive = (wparam.0 & 0xFFFF) == 0;
-                if inactive {
-                    let close_on_blur =
-                        state::with(|s| s.settings.close_panel_on_focus_loss);
+                if (wparam.0 & 0xFFFF) == 0 {
+                    let close_on_blur = state::with(|s| s.settings.close_panel_on_focus_loss);
                     if close_on_blur {
                         hide();
                     }
@@ -613,4 +1170,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
+}
+
+fn client_point(lparam: LPARAM) -> (f32, f32) {
+    let x = (lparam.0 & 0xFFFF) as u16 as i16 as f32;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as f32;
+    let scale = PANEL.with(|c| c.borrow().as_ref().map(|p| p.scale).unwrap_or(1.0));
+    (x / scale, y / scale)
 }

@@ -1,15 +1,16 @@
 //! Thin Direct2D + DirectWrite wrapper.
 //!
 //! Everything the UI needs: one render target, cached solid brushes, cached text
-//! formats, and a handful of primitives. Kept deliberately small so the widget
-//! code above it reads like drawing code, not COM plumbing.
+//! formats, clipping, image loading, and a handful of primitives. Kept
+//! deliberately small so the widget code above it reads like drawing code, not
+//! COM plumbing.
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::core::{HSTRING, Result};
+use windows::core::{HSTRING, Interface, Result};
 
 use crate::theme::Rgba;
 
@@ -49,13 +50,6 @@ impl Rect {
         }
     }
 
-    pub fn with_height(&self, height: f32) -> Self {
-        Self {
-            bottom: self.top + height,
-            ..*self
-        }
-    }
-
     pub fn width(&self) -> f32 {
         self.right - self.left
     }
@@ -70,6 +64,13 @@ impl Rect {
 
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+
+    pub fn intersects(&self, other: &Rect) -> bool {
+        self.left < other.right
+            && self.right > other.left
+            && self.top < other.bottom
+            && self.bottom > other.top
     }
 
     pub fn to_d2d(&self) -> D2D_RECT_F {
@@ -275,9 +276,9 @@ impl Renderer {
     pub fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Rgba) {
         // Axis-aligned only; that is all the UI needs.
         if (y1 - y2).abs() < 0.01 {
-            self.fill(Rect::new(x1, y1, x2 - x1, width), color);
+            self.fill(Rect::new(x1.min(x2), y1, (x2 - x1).abs(), width), color);
         } else if (x1 - x2).abs() < 0.01 {
-            self.fill(Rect::new(x1, y1, width, y2 - y1), color);
+            self.fill(Rect::new(x1, y1.min(y2), width, (y2 - y1).abs()), color);
         }
     }
 
@@ -331,7 +332,8 @@ impl Renderer {
     pub fn measure(&mut self, text: &str, font: &Font, max_width: f32) -> (f32, f32) {
         let format = self.format(font);
         let utf16: Vec<u16> = text.encode_utf16().collect();
-        let Ok(layout) = (unsafe { self.dwrite.CreateTextLayout(&utf16, &format, max_width, f32::MAX) })
+        let Ok(layout) =
+            (unsafe { self.dwrite.CreateTextLayout(&utf16, &format, max_width, f32::MAX) })
         else {
             return (0.0, 0.0);
         };
@@ -342,5 +344,114 @@ impl Renderer {
             }
         }
         (metrics.widthIncludingTrailingWhitespace, metrics.height)
+    }
+
+    pub fn push_clip(&self, rect: Rect) {
+        let r = rect.to_d2d();
+        unsafe {
+            self.target
+                .PushAxisAlignedClip(&r as *const _, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE)
+        };
+    }
+
+    pub fn pop_clip(&self) {
+        unsafe { self.target.PopAxisAlignedClip() };
+    }
+
+    /// Clip subsequent drawing to a rounded rectangle. Returns false when the
+    /// layer could not be pushed, in which case nothing needs popping.
+    pub fn push_round_clip(&self, rect: Rect, radius: f32) -> bool {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: rect.to_d2d(),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        let Ok(rounded) = (unsafe { self.factory.CreateRoundedRectangleGeometry(&rr) }) else {
+            return false;
+        };
+        let Ok(geometry) = rounded.cast::<ID2D1Geometry>() else {
+            return false;
+        };
+        let params = D2D1_LAYER_PARAMETERS {
+            contentBounds: rect.to_d2d(),
+            geometricMask: std::mem::ManuallyDrop::new(Some(geometry)),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            ..Default::default()
+        };
+        unsafe {
+            let _ = self.target.PushLayer(&params, None);
+        }
+        true
+    }
+
+    pub fn pop_layer(&self) {
+        unsafe {
+            let _ = self.target.PopLayer();
+        }
+    }
+
+    /// Decode a PNG and upload it as a D2D bitmap.
+    pub fn load_image(&self, path: &str) -> Option<ID2D1Bitmap> {
+        let file = std::fs::File::open(path).ok()?;
+        let decoder = png::Decoder::new(std::io::BufReader::new(file));
+        let mut reader = decoder.read_info().ok()?;
+        let mut buffer = vec![0u8; reader.output_buffer_size()?];
+        let info = reader.next_frame(&mut buffer).ok()?;
+        let width = info.width;
+        let height = info.height;
+        let src = &buffer[..info.buffer_size()];
+
+        let mut bgra = vec![0u8; (width * height * 4) as usize];
+        match info.color_type {
+            png::ColorType::Rgba => {
+                for i in 0..(width * height) as usize {
+                    bgra[i * 4] = src[i * 4 + 2];
+                    bgra[i * 4 + 1] = src[i * 4 + 1];
+                    bgra[i * 4 + 2] = src[i * 4];
+                    bgra[i * 4 + 3] = src[i * 4 + 3];
+                }
+            }
+            png::ColorType::Rgb => {
+                for i in 0..(width * height) as usize {
+                    bgra[i * 4] = src[i * 3 + 2];
+                    bgra[i * 4 + 1] = src[i * 3 + 1];
+                    bgra[i * 4 + 2] = src[i * 3];
+                    bgra[i * 4 + 3] = 255;
+                }
+            }
+            _ => return None,
+        }
+
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        unsafe {
+            self.target
+                .CreateBitmap(
+                    D2D_SIZE_U { width, height },
+                    Some(bgra.as_ptr() as *const core::ffi::c_void),
+                    width * 4,
+                    &props as *const _,
+                )
+                .ok()
+        }
+    }
+
+    pub fn bitmap(&self, bitmap: &ID2D1Bitmap, dest: Rect) {
+        let r = dest.to_d2d();
+        unsafe {
+            self.target.DrawBitmap(
+                bitmap,
+                Some(&r as *const _),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
     }
 }

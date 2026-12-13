@@ -7,6 +7,10 @@ Status: **screenshots work end to end**. Screen recording comes next.
 ## What works today
 
 - Tray icon, left click opens the panel, right click opens the menu.
+- Panel: home view with quick actions and recent captures (real thumbnails),
+  plus a settings page with language, theme, toggles, folder picker, filename
+  presets and a hotkey recorder. Fully rounded, black and white, small hover and
+  open animations.
 - Global hotkey `F10` → frozen screen, drag to select an area.
 - Right click inside the selector → capture the whole monitor.
 - Click without dragging → capture the window under the pointer.
@@ -22,7 +26,9 @@ Status: **screenshots work end to end**. Screen recording comes next.
 cargo build --release
 ```
 
-The release binary is about 320 KB and idles around 12 MB of RAM.
+The release binary is about 450 KB, idles around 11 MB of RAM, and sits near
+40 MB while the panel is open (it stays at 0% CPU once the open animation
+settles).
 
 ## Run
 

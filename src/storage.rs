@@ -160,11 +160,33 @@ pub mod chrono_like {
 
     impl Stamp {
         pub fn now() -> Self {
-            let secs = SystemTime::now()
+            let unix = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            Self::from_unix(secs)
+            Self::local(unix).unwrap_or_else(|| Self::from_unix(unix))
+        }
+
+        /// Local wall clock, which is what file names should show.
+        fn local(unix: i64) -> Option<Self> {
+            use windows::Win32::System::SystemInformation::GetLocalTime;
+            let st = unsafe { GetLocalTime() };
+            if st.wYear == 0 {
+                return None;
+            }
+            let (year, month, day) = (st.wYear as i64, st.wMonth as u32, st.wDay as u32);
+            let (hour, minute, second) = (st.wHour as u32, st.wMinute as u32, st.wSecond as u32);
+            Some(Self {
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+                date: format!("{year:04}-{month:02}-{day:02}"),
+                time: format!("{hour:02}-{minute:02}-{second:02}"),
+                unix,
+            })
         }
 
         pub fn from_unix(secs: i64) -> Self {

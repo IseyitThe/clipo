@@ -47,17 +47,7 @@ pub fn run() -> Result<()> {
         let limit = settings.history_limit.max(1) as usize;
         let history = storage::load_history(limit);
 
-        let bindings = vec![
-            (
-                settings.hotkeys.capture_area.clone(),
-                Command::CaptureArea,
-            ),
-            (
-                settings.hotkeys.capture_fullscreen.clone(),
-                Command::CaptureFullscreen,
-            ),
-            (settings.hotkeys.open_panel.clone(), Command::TogglePanel),
-        ];
+        let bindings = bindings_for(&settings);
 
         state::init(hwnd, settings, history);
 
@@ -78,7 +68,13 @@ pub fn run() -> Result<()> {
                 }
                 WM_CLIPO => {
                     if let Some(command) = Command::from_wparam(msg.wParam.0) {
-                        dispatch(command);
+                        if command == Command::ReloadHotkeys {
+                            hotkeys.unregister_all(hwnd);
+                            let settings = state::with(|s| s.settings.clone());
+                            hotkeys = Hotkeys::register(hwnd, &bindings_for(&settings));
+                        } else {
+                            dispatch(command);
+                        }
                     }
                 }
                 _ => {
@@ -93,6 +89,17 @@ pub fn run() -> Result<()> {
     }
 }
 
+fn bindings_for(settings: &storage::Settings) -> Vec<(String, Command)> {
+    vec![
+        (settings.hotkeys.capture_area.clone(), Command::CaptureArea),
+        (
+            settings.hotkeys.capture_fullscreen.clone(),
+            Command::CaptureFullscreen,
+        ),
+        (settings.hotkeys.open_panel.clone(), Command::TogglePanel),
+    ]
+}
+
 fn dispatch(command: Command) {
     match command {
         Command::CaptureArea => {
@@ -105,6 +112,7 @@ fn dispatch(command: Command) {
         }
         Command::TogglePanel => panel::toggle(),
         Command::OpenSettings => panel::toggle(),
+        Command::ReloadHotkeys => {}
         Command::Quit => {
             let hwnd = state::with(|s| s.controller);
             unsafe {

@@ -9,9 +9,9 @@
   "tray.quit": "Quit",
 
   "panel.capture": "Take screenshot",
-  "panel.capture_hint": "Select an area, or right click for full screen",
+  "panel.capture_hint": "Select an area, right click for full screen",
   "panel.record": "Record screen",
-  "panel.record_hint": "Coming in the next version",
+  "panel.record_hint": "Soon",
   "panel.fullscreen": "Full screen",
   "panel.fullscreen_hint": "Capture the whole monitor",
   "panel.recent": "Recent",

@@ -15,6 +15,7 @@ pub enum Command {
     TogglePanel = 3,
     OpenSettings = 4,
     Quit = 5,
+    ReloadHotkeys = 6,
 }
 
 impl Command {
@@ -31,6 +32,7 @@ impl Command {
             3 => Self::TogglePanel,
             4 => Self::OpenSettings,
             5 => Self::Quit,
+            6 => Self::ReloadHotkeys,
             _ => return None,
         })
     }
