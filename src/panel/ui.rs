@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use super::render::{Font, Rect, Renderer};
 use crate::theme::{Palette, Rgba};
 
-pub const TEXT_FAMILY: &str = "Segoe UI Variable Text";
-pub const DISPLAY_FAMILY: &str = "Segoe UI Variable Display";
+pub const TEXT_FAMILY: &str = crate::fonts::FAMILY;
+pub const DISPLAY_FAMILY: &str = crate::fonts::FAMILY;
 
 pub fn ease_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);

@@ -8,6 +8,7 @@ mod controller;
 mod dialogs;
 mod encode;
 mod flow;
+mod fonts;
 mod hotkeys;
 mod i18n;
 mod monitor;
@@ -26,6 +27,10 @@ use windows::Win32::UI::HiDpi::{
 };
 
 fn main() -> windows::core::Result<()> {
+    // DirectWrite loads fonts from disk, so the embedded typeface has to be
+    // mirrored there before any window is created.
+    let _font_paths = fonts::ensure_on_disk();
+
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

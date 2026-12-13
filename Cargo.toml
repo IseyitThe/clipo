@@ -9,6 +9,7 @@ license = "MIT"
 [dependencies]
 windows = { version = "0.101", features = [
     "Foundation",
+    "Foundation_Numerics",
     "Graphics_Capture",
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",

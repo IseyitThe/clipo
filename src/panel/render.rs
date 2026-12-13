@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{
     HFONT, LOGFONTW, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::core::{HSTRING, Result};
+use windows::core::{HSTRING, Interface, Result};
 
 use crate::theme::Rgba;
 
@@ -167,9 +167,27 @@ fn corner_alpha(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
     (r - d + 0.5).clamp(0.0, 1.0)
 }
 
+fn build_ui_collection(dwrite: &IDWriteFactory) -> Option<IDWriteFontCollection1> {
+    unsafe {
+        let factory5: windows::Win32::Graphics::DirectWrite::IDWriteFactory5 = dwrite.cast().ok()?;
+        let builder = factory5.CreateFontSetBuilder().ok()?;
+        for path in crate::fonts::ensure_on_disk() {
+            let file = dwrite
+                .CreateFontFileReference(&HSTRING::from(path), None)
+                .ok()?;
+            builder.AddFontFile(&file).ok()?;
+        }
+        let set = builder.CreateFontSet().ok()?;
+        factory5.CreateFontCollectionFromFontSet(&set).ok()
+    }
+}
+
 pub struct Renderer {
     factory: ID2D1Factory,
     dwrite: IDWriteFactory,
+    /// Outfit as a private collection, so the UI does not depend on the font
+    /// being installed. Falls back to the system collection when None.
+    collection: Option<IDWriteFontCollection1>,
     target: ID2D1DCRenderTarget,
     hwnd: HWND,
     mem_dc: windows::Win32::Graphics::Gdi::HDC,
@@ -189,6 +207,7 @@ impl Renderer {
         let factory: ID2D1Factory =
             unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+        let collection = build_ui_collection(&dwrite);
 
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
@@ -218,6 +237,7 @@ impl Renderer {
         let mut renderer = Self {
             factory,
             dwrite,
+            collection,
             target,
             hwnd,
             mem_dc,
@@ -447,17 +467,37 @@ impl Renderer {
         let format = self.format(&font);
         let brush = self.brush(color);
         let utf16: Vec<u16> = text.encode_utf16().collect();
-        let r = rect.to_d2d();
+        // DirectWrite only picks up the bundled typeface through a layout, so
+        // every string goes through IDWriteTextLayout.
+        let width = rect.width().max(1.0);
+        let height = rect.height().max(font.size * 1.8);
+        let Ok(layout) =
+            (unsafe { self.dwrite.CreateTextLayout(&utf16, &format, width, height) })
+        else {
+            return;
+        };
+        if let Some(collection) = &self.collection {
+            unsafe {
+                let _ = layout.SetFontCollection(
+                    collection,
+                    DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: u32::MAX,
+                    },
+                );
+            }
+        }
         unsafe {
-            self.target.DrawText(
-                &utf16,
-                &format,
-                &r as *const _,
+            self.target.DrawTextLayout(
+                windows::Foundation::Numerics::Vector2 {
+                    x: rect.left,
+                    y: rect.top,
+                },
+                &layout,
                 &brush,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
-                DWRITE_MEASURING_MODE_NATURAL,
-            )
-        };
+            );
+        }
     }
 
     /// Draw a Lucide icon centred in `rect` at `size` points.
@@ -559,6 +599,17 @@ impl Renderer {
         else {
             return (0.0, 0.0);
         };
+        if let Some(collection) = &self.collection {
+            unsafe {
+                let _ = layout.SetFontCollection(
+                    collection,
+                    DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: u32::MAX,
+                    },
+                );
+            }
+        }
         let mut metrics = DWRITE_TEXT_METRICS::default();
         unsafe {
             if layout.GetMetrics(&mut metrics).is_err() {
