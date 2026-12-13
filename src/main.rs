@@ -13,9 +13,11 @@ mod i18n;
 mod monitor;
 mod overlay;
 mod panel;
+mod icons;
 mod state;
 mod storage;
 mod theme;
+mod toast;
 mod tray;
 
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -27,6 +29,14 @@ fn main() -> windows::core::Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // The icon font lives inside the binary; register it for this process.
+        let mut families = 0u32;
+        let _ = windows::Win32::Graphics::Gdi::AddFontMemResourceEx(
+            icons::FONT.as_ptr() as *const core::ffi::c_void,
+            icons::FONT.len() as u32,
+            None,
+            &mut families,
+        );
     }
 
     controller::run()

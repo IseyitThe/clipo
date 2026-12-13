@@ -2,6 +2,7 @@
 
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
@@ -11,9 +12,60 @@ use crate::tray::Tray;
 use crate::{flow, i18n, panel, state, storage};
 
 const CLASS: PCWSTR = w!("clipo.controller");
+const MUTEX: PCWSTR = w!("Local\\clipo-single-instance");
+
+/// A second launch should not start a second copy: it should wake the first one.
+fn forward_to_running_instance(open_settings: bool) -> bool {
+    unsafe {
+        let existing = FindWindowW(CLASS, None).unwrap_or_default();
+        if existing.is_invalid() {
+            return false;
+        }
+        let command = if open_settings {
+            Command::OpenSettings
+        } else {
+            Command::TogglePanel
+        };
+        command.post(existing);
+        eprintln!("[clipo] forwarded {command:?} to {existing:?}");
+        true
+    }
+}
 
 pub fn run() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let wants_settings = args.iter().any(|a| a == "--settings");
+    let wants_panel = args.iter().any(|a| a == "--panel") || wants_settings;
+
+    if args.iter().any(|a| a == "--dump-icon") {
+        let path = std::env::temp_dir().join("clipo-icon.png");
+        let ok = crate::tray::dump_icon(&path);
+        eprintln!("[clipo] icon dumped={ok} to {path:?}");
+        return Ok(());
+    }
+
     unsafe {
+        // Single instance.
+        // Held for the process lifetime so a second copy exits early.
+        let _mutex = CreateMutexW(None, true, MUTEX)?;
+        // Capture once: any call in between can overwrite the last error.
+        let last = GetLastError();
+        if last == windows::Win32::Foundation::ERROR_ALREADY_EXISTS {
+            forward_to_running_instance(wants_settings);
+            return Ok(());
+        }
+
+        trace("startup: mutex acquired");
+        let screen_w = GetSystemMetrics(SM_CXSCREEN);
+        let screen_h = GetSystemMetrics(SM_CYSCREEN);
+        let dpi = windows::Win32::UI::HiDpi::GetDpiForSystem();
+        trace(&format!("screen {screen_w}x{screen_h} dpi {dpi}"));
+        if let Some(monitor) = crate::monitor::primary() {
+            trace(&format!(
+                "monitor dpi {} rect {:?} work {:?}",
+                monitor.dpi, monitor.rect, monitor.work
+            ));
+        }
         let hinstance = GetModuleHandleW(None)?;
 
         let wc = WNDCLASSW {
@@ -42,6 +94,7 @@ pub fn run() -> Result<()> {
             None,
         )?;
 
+        trace("startup: controller window created");
         let settings = storage::load_settings();
         i18n::init(&settings.language);
         let limit = settings.history_limit.max(1) as usize;
@@ -51,12 +104,35 @@ pub fn run() -> Result<()> {
 
         state::init(hwnd, settings, history);
 
-        let tray = Tray::new(hwnd, "clipo")?;
+        let tray = match Tray::new(hwnd, "clipo") {
+            Ok(tray) => {
+                trace("startup: tray added");
+                tray
+            }
+            Err(error) => {
+                trace(&format!("startup: tray failed {error:?}"));
+                return Err(error);
+            }
+        };
         let mut hotkeys = Hotkeys::register(hwnd, &bindings);
 
+        if args.iter().any(|a| a == "--tray-rect") {
+            let rect = crate::tray::icon_rect(hwnd);
+            eprintln!("[clipo] tray rect {rect:?}");
+        }
+
+        if wants_panel {
+            Command::TogglePanel.post(hwnd);
+        }
+        if wants_settings {
+            Command::OpenSettings.post(hwnd);
+        }
+
+        trace("startup: entering message loop");
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.hwnd == hwnd && tray.handle(msg.message, msg.lParam) {
+                trace(&format!("tray msg 0x{:X} lparam 0x{:X}", msg.message, msg.lParam.0));
                 continue;
             }
             match msg.message {
@@ -67,17 +143,28 @@ pub fn run() -> Result<()> {
                     }
                 }
                 WM_CLIPO => {
-                    if let Some(command) = Command::from_wparam(msg.wParam.0) {
-                        if command == Command::ReloadHotkeys {
+                    trace(&format!("cmd {}", msg.wParam.0));
+                    if msg.wParam.0 == 99 {
+                        let rect = crate::tray::icon_rect(hwnd);
+                        trace(&format!("icon rect {rect:?}"));
+                        continue;
+                    }
+                    match Command::from_wparam(msg.wParam.0) {
+                        Some(Command::ShowTrayMenu) => tray.show_menu(),
+                        Some(Command::DisableHotkeys) => hotkeys.unregister_all(hwnd),
+                        Some(Command::EnableHotkeys) => {
+                            let settings = state::with(|s| s.settings.clone());
+                            hotkeys = Hotkeys::register(hwnd, &bindings_for(&settings));
+                        }
+                        Some(Command::ReloadHotkeys) => {
                             hotkeys.unregister_all(hwnd);
                             let settings = state::with(|s| s.settings.clone());
                             hotkeys = Hotkeys::register(hwnd, &bindings_for(&settings));
-                        } else {
-                            dispatch(command);
                         }
+                        Some(command) => dispatch(command),
+                        None => {}
                     }
-                }
-                _ => {
+                }                _ => {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -100,7 +187,20 @@ fn bindings_for(settings: &storage::Settings) -> Vec<(String, Command)> {
     ]
 }
 
+pub(crate) fn trace(msg: &str) {
+    use std::io::Write;
+    let path = std::env::temp_dir().join("clipo-trace.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{msg}");
+    }
+}
+
 fn dispatch(command: Command) {
+    trace(&format!("dispatch {command:?}"));
     match command {
         Command::CaptureArea => {
             panel::hide();
@@ -111,8 +211,11 @@ fn dispatch(command: Command) {
             flow::capture_fullscreen();
         }
         Command::TogglePanel => panel::toggle(),
-        Command::OpenSettings => panel::toggle(),
+        Command::OpenSettings => panel::open_settings(),
         Command::ReloadHotkeys => {}
+        Command::ShowTrayMenu => {}
+        Command::DisableHotkeys => {}
+        Command::EnableHotkeys => {}
         Command::Quit => {
             let hwnd = state::with(|s| s.controller);
             unsafe {
@@ -127,6 +230,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         match msg {
             WM_DESTROY => {
                 PostQuitMessage(0);
+                LRESULT(0)
+            }
+            crate::tray::WM_TRAY => {
+                // The shell may SendMessage this straight to the window, which
+                // never reaches the GetMessage loop, so handle it here.
+                let event = (lparam.0 as u32) & 0xFFFF;
+                if event != 0x200 {
+                    trace(&format!("tray event 0x{event:X}"));
+                }
+                match event {
+                    // Version 4 sends NIN_SELECT *and* WM_LBUTTONUP for one
+                    // click; acting on both would open and close instantly.
+                    crate::tray::NIN_SELECT | crate::tray::NIN_KEYSELECT => {
+                        Command::TogglePanel.post(hwnd)
+                    }
+                    WM_CONTEXTMENU => Command::ShowTrayMenu.post(hwnd),
+                    _ => {}
+                }
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),

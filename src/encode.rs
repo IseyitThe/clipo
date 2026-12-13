@@ -17,6 +17,9 @@ pub fn png_bytes(frame: &Frame) -> Vec<u8> {
         let mut encoder = png::Encoder::new(&mut out, frame.width, frame.height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
+        // Colour-managed viewers then know the colours are sRGB instead of
+        // guessing.
+        encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
         if let Ok(mut writer) = encoder.write_header() {
             let _ = writer.write_image_data(&rgba);
         }

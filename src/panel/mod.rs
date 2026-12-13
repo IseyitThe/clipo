@@ -8,8 +8,8 @@
 //! calls can dispatch messages straight back into this file, and a re-entrant
 //! `borrow_mut` is a panic.
 
-mod render;
-mod ui;
+pub(crate) mod render;
+pub(crate) mod ui;
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -19,7 +19,6 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
@@ -32,6 +31,21 @@ use ui::{DISPLAY_FAMILY, TEXT_FAMILY, Ui};
 
 pub const PANEL_W: f32 = 380.0;
 pub const PANEL_H: f32 = 600.0;
+/// Corner radius of the window outline, in DIPs.
+const RADIUS: f32 = 16.0;
+/// Height of the wordmark in the header, in DIPs.
+const LOGO_HEIGHT: f32 = 21.0;
+/// The wordmark itself, baked into the binary.
+const LOGO: &[u8] = include_bytes!("../../assets/logo.png");
+
+/// Never let the panel take more than the work area minus a margin.
+fn panel_height(scale: f32) -> f32 {
+    let work = crate::monitor::primary()
+        .map(|m| m.work)
+        .unwrap_or(crate::monitor::RectI::new(0, 0, 1920, 1080));
+    let available = (work.h as f32 - 24.0 * scale) / scale;
+    PANEL_H.min(available).max(320.0)
+}
 
 const CLASS: PCWSTR = w!("clipo.panel");
 const TIMER_ANIM: usize = 1;
@@ -88,14 +102,21 @@ pub struct Panel {
     visible: bool,
     page: Page,
     scroll: f32,
+    scroll_target: f32,
     max_scroll: f32,
     hits: Vec<(Hit, Rect)>,
     thumbs: std::collections::HashMap<String, Option<ID2D1Bitmap>>,
+    logo: Option<ID2D1Bitmap>,
+    logo_width: f32,
+    logo_dark: bool,
     hover: Option<Hit>,
     anims: ui::Anims,
     mouse: (f32, f32),
+    dip_height: f32,
     open: f32,
     last_tick: Instant,
+    shown_at: Instant,
+    hidden_at: Instant,
     base: (i32, i32),
     listening: Option<Bind>,
 }
@@ -119,7 +140,17 @@ pub fn toggle() {
     if visible {
         hide();
     } else {
-        show();
+        // Clicking the tray icon while open first blurs (and hides) the panel,
+        // then delivers the click. Ignore that echoed toggle.
+        let just_hidden = PANEL.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .map(|p| p.hidden_at.elapsed().as_millis() < 250)
+                .unwrap_or(false)
+        });
+        if !just_hidden {
+            show();
+        }
     }
 }
 
@@ -127,7 +158,7 @@ pub fn show() {
     let Some((hwnd, width, height, base)) = PANEL.with(|cell| {
         cell.borrow().as_ref().map(|p| {
             let width = (PANEL_W * p.scale).round() as i32;
-            let height = (PANEL_H * p.scale).round() as i32;
+            let height = (p.dip_height * p.scale).round() as i32;
             (p.hwnd, width, height, anchor_position(width, height))
         })
     }) else {
@@ -135,7 +166,7 @@ pub fn show() {
     };
 
     unsafe {
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
+        // Start fully transparent so the flyout fades in instead of popping.
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
@@ -152,6 +183,7 @@ pub fn show() {
         if let Some(panel) = cell.borrow_mut().as_mut() {
             panel.visible = true;
             panel.open = 0.0;
+            panel.shown_at = Instant::now();
             panel.base = base;
             panel.listening = None;
             panel.last_tick = Instant::now();
@@ -163,6 +195,26 @@ pub fn show() {
         SetTimer(Some(hwnd), TIMER_ANIM, 15, None);
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
+}
+
+pub fn open_settings() {
+    let missing = PANEL.with(|cell| cell.borrow().is_none());
+    if missing {
+        PANEL.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                *slot = unsafe { Panel::create().ok() };
+            }
+        });
+    }
+    PANEL.with(|cell| {
+        if let Some(panel) = cell.borrow_mut().as_mut() {
+            panel.page = Page::Settings;
+            panel.scroll = 0.0;
+            panel.scroll_target = 0.0;
+        }
+    });
+    show();
 }
 
 pub fn hide() {
@@ -177,7 +229,11 @@ pub fn hide() {
         if let Some(panel) = cell.borrow_mut().as_mut() {
             panel.visible = false;
             panel.hover = None;
-            panel.listening = None;
+            if panel.listening.take().is_some() {
+                // Leaving mid-record must not leave global hotkeys disabled.
+                Command::EnableHotkeys.post(state::with(|s| s.controller));
+            }
+            panel.hidden_at = Instant::now();
         }
     });
 }
@@ -204,8 +260,9 @@ impl Panel {
         });
 
         let scale = crate::monitor::primary().map(|m| m.scale()).unwrap_or(1.0);
+        let dip_height = panel_height(scale);
         let width = (PANEL_W * scale).round() as i32;
-        let height = (PANEL_H * scale).round() as i32;
+        let height = (dip_height * scale).round() as i32;
         let base = anchor_position(width, height);
 
         let hwnd = unsafe {
@@ -225,12 +282,21 @@ impl Panel {
             )?
         };
 
-        let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
-        let scale = if dpi > 0.0 { dpi / 96.0 } else { scale };
+        // One source of truth for pixels: the monitor we anchor to. The shell
+        // APIs disagree about DPI here, so we do not ask them again.
+        let width = (PANEL_W * scale).round() as i32;
+        let height = (dip_height * scale).round() as i32;
+        let (x, y) = anchor_position(width, height);
+        unsafe {
+            let _ = SetWindowPos(hwnd, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
 
-        let renderer = unsafe { Renderer::new(hwnd)? };
+        crate::controller::trace(&format!(
+            "panel {width}x{height} at {x},{y} scale {scale}"
+        ));
+        let mut renderer = unsafe { Renderer::new(hwnd)? };
         renderer.set_dpi(scale * 96.0);
-
+        renderer.resize(width as u32, height as u32);
         unsafe {
             apply_chrome(hwnd);
         }
@@ -239,17 +305,26 @@ impl Panel {
             hwnd,
             renderer,
             scale,
+            dip_height: panel_height(scale),
             visible: false,
             page: Page::Home,
             scroll: 0.0,
+            scroll_target: 0.0,
             max_scroll: 0.0,
             hits: Vec::new(),
             thumbs: std::collections::HashMap::new(),
+            logo: None,
+            logo_width: 0.0,
+            logo_dark: false,
             hover: None,
             anims: ui::Anims::new(),
             mouse: (-1.0, -1.0),
             open: 0.0,
             last_tick: Instant::now(),
+            shown_at: Instant::now(),
+            // Old enough that the very first toggle is never mistaken for the
+            // echo of a blur-triggered hide.
+            hidden_at: Instant::now() - std::time::Duration::from_secs(60),
             base,
             listening: None,
         })
@@ -262,7 +337,13 @@ impl Panel {
         if self.thumbs.len() > 24 {
             self.thumbs.clear();
         }
-        let bitmap = self.renderer.load_image(path);
+        let scale = self.scale;
+        let bitmap = self.renderer.load_thumb(
+            path,
+            (84.0 * scale).round() as u32,
+            (48.0 * scale).round() as u32,
+            11.0 * scale,
+        );
         self.thumbs.insert(path.to_string(), bitmap.clone());
         bitmap
     }
@@ -279,14 +360,27 @@ impl Panel {
         let palette = palette();
         self.hits.clear();
 
-        let root = Rect::new(0.0, 0.0, PANEL_W, PANEL_H);
+        let root = Rect::new(0.0, 0.0, PANEL_W, self.dip_height);
         let page = self.page;
         let scroll = self.scroll;
         let mouse = self.mouse;
         let listening = self.listening;
 
+        // The wordmark is tinted per theme, so it is rebuilt when that changes.
+        if self.logo.is_none() || self.logo_dark != palette.is_dark {
+            let target_h = (LOGO_HEIGHT * self.scale).round() as u32;
+            if let Some((bitmap, width)) = self.renderer.load_logo(LOGO, target_h, palette.text) {
+                self.logo = Some(bitmap);
+                self.logo_width = width as f32 / self.scale;
+                self.logo_dark = palette.is_dark;
+            }
+        }
+
         self.renderer.begin();
-        self.renderer.clear(palette.bg);
+        // Transparent outside the panel shape; the rounded fill below is what
+        // the window shows.
+        self.renderer.clear(crate::theme::Rgba::transparent());
+        self.renderer.fill_round(root, RADIUS, palette.bg);
         let history: Vec<(String, u32, u32)> = state::with(|s| {
             s.history
                 .iter()
@@ -311,15 +405,23 @@ impl Panel {
             };
             match page {
                 Page::Home => {
-                    draw_home(&mut ui, root, &history, &thumbs);
+                    draw_home(
+                        &mut ui,
+                        root,
+                        &history,
+                        &thumbs,
+                        root.height(),
+                        self.logo.as_ref(),
+                        self.logo_width,
+                    );
                     0.0
                 }
-                Page::Settings => draw_settings(&mut ui, root, scroll, listening),
+                Page::Settings => draw_settings(&mut ui, root, scroll, listening, root.height()),
             }
         };
         self.renderer.end();
 
-        let viewport = PANEL_H - 62.0 - 16.0;
+        let viewport = self.dip_height - 62.0 - 16.0;
         self.max_scroll = (content_height - viewport).max(0.0);
     }
 
@@ -329,27 +431,13 @@ impl Panel {
             Hit::Settings => {
                 self.page = Page::Settings;
                 self.scroll = 0.0;
+                self.scroll_target = 0.0;
                 None
             }
             Hit::Home => {
                 self.page = Page::Home;
                 self.scroll = 0.0;
-                None
-            }
-            Hit::BindArea => {
-                self.listening = Some(Bind::Area);
-                None
-            }
-            Hit::BindFullscreen => {
-                self.listening = Some(Bind::Fullscreen);
-                None
-            }
-            Hit::BindPanel => {
-                self.listening = Some(Bind::Panel);
-                None
-            }
-            Hit::BindRecord => {
-                self.listening = Some(Bind::Record);
+                self.scroll_target = 0.0;
                 None
             }
             other => Some(other),
@@ -371,6 +459,14 @@ fn update(f: impl FnOnce(&mut Settings)) {
 fn reload_hotkeys() {
     let controller = state::with(|s| s.controller);
     Command::ReloadHotkeys.post(controller);
+}
+
+fn set_listening(binding: Option<Bind>) {
+    PANEL.with(|cell| {
+        if let Some(panel) = cell.borrow_mut().as_mut() {
+            panel.listening = binding;
+        }
+    });
 }
 
 fn invalidate() {
@@ -440,6 +536,18 @@ fn action(hit: Hit) {
         Hit::PatternShort => update(|s| s.filename_pattern = "clipo_{date}_{time}".into()),
         Hit::PatternLong => update(|s| s.filename_pattern = "Screenshot {date} {time}".into()),
         Hit::PatternPlain => update(|s| s.filename_pattern = "{date}_{time}".into()),
+        Hit::BindArea | Hit::BindFullscreen | Hit::BindPanel | Hit::BindRecord => {
+            let bind = match hit {
+                Hit::BindArea => Bind::Area,
+                Hit::BindFullscreen => Bind::Fullscreen,
+                Hit::BindPanel => Bind::Panel,
+                _ => Bind::Record,
+            };
+            set_listening(Some(bind));
+            // Stop listening to real hotkeys while recording a new one,
+            // otherwise pressing F10 would fire the screenshot overlay.
+            Command::DisableHotkeys.post(state::with(|s| s.controller));
+        }
         Hit::ResetHotkeys => {
             update(|s| s.hotkeys = storage::HotkeyConfig::default());
             reload_hotkeys();
@@ -453,14 +561,31 @@ fn action(hit: Hit) {
 // Drawing
 // ---------------------------------------------------------------------------
 
-fn draw_home(ui: &mut Ui<'_, Hit>, root: Rect, history: &[(String, u32, u32)], thumbs: &[Option<ID2D1Bitmap>]) {
-
-    ui.text(
-        "clipo",
-        Font::new(DISPLAY_FAMILY, 20.0).bold(),
-        root.at(20.0, 16.0, 160.0, 26.0),
-        ui.p.text,
-    );
+fn draw_home(
+    ui: &mut Ui<'_, Hit>,
+    root: Rect,
+    history: &[(String, u32, u32)],
+    thumbs: &[Option<ID2D1Bitmap>],
+    height: f32,
+    logo: Option<&ID2D1Bitmap>,
+    logo_width: f32,
+) {
+    match logo {
+        Some(bitmap) => {
+            ui.r.bitmap(
+                bitmap,
+                root.at(20.0, 17.0, logo_width, LOGO_HEIGHT),
+            );
+        }
+        None => {
+            ui.text(
+                "clipo",
+                Font::new(DISPLAY_FAMILY, 20.0).bold(),
+                root.at(20.0, 16.0, 160.0, 26.0),
+                ui.p.text,
+            );
+        }
+    }
     let tagline = i18n::t("app.tagline");
     ui.text(
         &tagline,
@@ -469,17 +594,22 @@ fn draw_home(ui: &mut Ui<'_, Hit>, root: Rect, history: &[(String, u32, u32)], t
         ui.p.text_faint,
     );
 
+        let theme_icon = match state::with(|s| s.settings.theme) {
+        ThemeMode::Light => "sun",
+        ThemeMode::Dark => "moon",
+        ThemeMode::System => "monitor",
+    };
     ui.glyph_button(
         Hit::CycleTheme,
         "g.theme",
         root.at(PANEL_W - 20.0 - 28.0 - 34.0, 14.0, 28.0, 28.0),
-        "◐",
+        theme_icon,
     );
     ui.glyph_button(
         Hit::Settings,
         "g.settings",
         root.at(PANEL_W - 20.0 - 28.0, 14.0, 28.0, 28.0),
-        "⚙",
+        "settings",
     );
 
     let shot_hotkey = hotkey_label("capture_area");
@@ -542,17 +672,8 @@ fn draw_home(ui: &mut Ui<'_, Hit>, root: Rect, history: &[(String, u32, u32)], t
 
             match thumbs.get(index).and_then(|t| t.as_ref()) {
                 Some(bitmap) => {
-                    // Cover-fit the image inside the rounded thumbnail.
-                    let scale = (thumb.width() / *w as f32).max(thumb.height() / *h as f32);
-                    let dw = *w as f32 * scale;
-                    let dh = *h as f32 * scale;
-                    let (cx, cy) = thumb.center();
-                    let dest = Rect::new(cx - dw / 2.0, cy - dh / 2.0, dw, dh);
-                    let clipped = ui.r.push_round_clip(thumb, 11.0);
-                    ui.r.bitmap(bitmap, dest);
-                    if clipped {
-                        ui.r.pop_layer();
-                    }
+                    // Already cropped, scaled and corner-rounded.
+                    ui.r.bitmap(bitmap, thumb);
                 }
                 None => {
                     ui.text_centered("PNG", Font::new(TEXT_FAMILY, 9.5), thumb, ui.p.text_faint);
@@ -583,20 +704,25 @@ fn draw_home(ui: &mut Ui<'_, Hit>, root: Rect, history: &[(String, u32, u32)], t
     ui.text(
         &version,
         Font::new(TEXT_FAMILY, 10.5),
-        root.at(20.0, PANEL_H - 30.0, 80.0, 16.0),
+        root.at(20.0, height - 30.0, 80.0, 16.0),
         ui.p.text_faint,
-    );
-    let lang = i18n::current().to_uppercase();
-    ui.chip(
-        Rect::new(PANEL_W - 20.0 - 34.0, PANEL_H - 34.0, 34.0, 22.0),
-        &lang,
-        false,
     );
 
 }
 
-fn draw_settings(ui: &mut Ui<'_, Hit>, root: Rect, scroll: f32, listening: Option<Bind>) -> f32 {
-    ui.glyph_button(Hit::Home, "g.back", root.at(14.0, 14.0, 28.0, 28.0), "‹");
+fn draw_settings(
+    ui: &mut Ui<'_, Hit>,
+    root: Rect,
+    scroll: f32,
+    listening: Option<Bind>,
+    height: f32,
+) -> f32 {
+        ui.glyph_button(
+        Hit::Home,
+        "g.back",
+        root.at(14.0, 14.0, 28.0, 28.0),
+        "chevron-left",
+    );
     ui.text(
         &i18n::t("settings.title"),
         Font::new(DISPLAY_FAMILY, 16.0).bold(),
@@ -604,7 +730,7 @@ fn draw_settings(ui: &mut Ui<'_, Hit>, root: Rect, scroll: f32, listening: Optio
         ui.p.text,
     );
 
-    let content = Rect::new(16.0, 62.0, PANEL_W - 32.0, PANEL_H - 62.0 - 16.0);
+    let content = Rect::new(16.0, 62.0, PANEL_W - 32.0, height - 62.0 - 16.0);
     ui.r.push_clip(content);
     ui.clip = content;
 
@@ -730,7 +856,7 @@ fn draw_settings(ui: &mut Ui<'_, Hit>, root: Rect, scroll: f32, listening: Optio
     );
     y += 62.0;
 
-    let row = Rect::new(content.left, y, content.width(), 62.0);
+    let row = Rect::new(content.left, y, content.width(), 80.0);
     setting_row(
         ui,
         row,
@@ -739,18 +865,18 @@ fn draw_settings(ui: &mut Ui<'_, Hit>, root: Rect, scroll: f32, listening: Optio
     );
     let chips = [
         (Hit::PatternShort, "clipo_{date}_{time}"),
-        (Hit::PatternLong, "Screenshot {date} {time}"),
+        (Hit::PatternLong, "clipo_{date}"),
         (Hit::PatternPlain, "{date}_{time}"),
     ];
     let mut x = content.left;
     for (hit, pattern) in chips {
-        let w = 10.0 + pattern.chars().count() as f32 * 6.0;
-        let chip = Rect::new(x, row.top + 36.0, w, 22.0);
+        let w = 14.0 + pattern.chars().count() as f32 * 6.2;
+        let chip = Rect::new(x, row.top + 48.0, w, 24.0);
         ui.interact(hit, "chip.pattern", chip);
         ui.chip(chip, pattern, settings.filename_pattern == pattern);
         x += w + 6.0;
     }
-    y += 62.0;
+    y += 80.0;
 
     y = section(ui, content, y, &i18n::t("settings.section.hotkeys"));
 
@@ -829,31 +955,14 @@ fn draw_settings(ui: &mut Ui<'_, Hit>, root: Rect, scroll: f32, listening: Optio
         Rect::new(content.left + 4.0, y + 22.0, content.width() - 8.0, 40.0),
         ui.p.text_faint,
     );
+    y += 72.0;
 
     ui.clip = root;
     ui.r.pop_clip();
 
-    // Scroll indicator.
-    let total = (y - content.top).max(0.0);
-    let viewport = content.height();
-    if total > viewport + 1.0 {
-        let track_x = content.right + 3.0;
-        let thumb_h = (viewport * viewport / total).max(28.0);
-        let progress = (scroll / (total - viewport).max(1.0)).clamp(0.0, 1.0);
-        let thumb_y = content.top + progress * (viewport - thumb_h);
-        ui.r.fill_round(
-            Rect::new(track_x, content.top, 3.0, viewport),
-            1.5,
-            ui.p.border,
-        );
-        ui.r.fill_round(
-            Rect::new(track_x, thumb_y, 3.0, thumb_h),
-            1.5,
-            ui.p.border_strong,
-        );
-    }
-
-    y - content.top
+    // `y` starts at content.top - scroll, so add scroll back to report the
+    // unscrolled content height.
+    y + scroll - content.top
 }
 
 fn section(ui: &mut Ui<'_, Hit>, content: Rect, y: f32, label: &str) -> f32 {
@@ -937,20 +1046,38 @@ fn system_light() -> bool {
 }
 
 fn anchor_position(width: i32, height: i32) -> (i32, i32) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
-    };
-    let mut work = RECT::default();
-    unsafe {
-        let _ = SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some(&mut work as *mut _ as *mut core::ffi::c_void),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        );
-    }
+    // Monitor rectangles are physical pixels for this process; SPI_GETWORKAREA
+    // is not, so it is deliberately avoided.
+    let work = crate::monitor::primary()
+        .map(|m| m.work)
+        .unwrap_or(crate::monitor::RectI::new(0, 0, 1920, 1080));
     let margin = 12;
-    (work.right - width - margin, work.bottom - height - margin)
+    (
+        work.x + work.w - width - margin,
+        work.y + work.h - height - margin,
+    )
+}
+
+fn apply_corner_region(hwnd: HWND) -> bool {
+    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+
+    let mut rc = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut rc) }.is_err() {
+        return false;
+    }
+    let width = rc.right - rc.left;
+    let height = rc.bottom - rc.top;
+    if width <= 0 || height <= 0 {
+        return false;
+    }
+    let scale = crate::monitor::primary().map(|m| m.scale()).unwrap_or(1.0);
+    let diameter = (2.0 * RADIUS * scale).round() as i32;
+    let region = unsafe { CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter) };
+    if region.is_invalid() {
+        return false;
+    }
+    let result = unsafe { SetWindowRgn(hwnd, Some(region), true) };
+    result != 0
 }
 
 unsafe fn apply_chrome(hwnd: HWND) {
@@ -962,6 +1089,10 @@ unsafe fn apply_chrome(hwnd: HWND) {
             &dark as *const _ as *const _,
             std::mem::size_of::<windows::core::BOOL>() as u32,
         );
+
+        // The window surface is per-pixel alpha, so the rounded outline comes
+        // from the drawing itself (see paint).
+
     }
 }
 
@@ -989,11 +1120,8 @@ fn on_key(vk: u32) -> KeyResult {
         return KeyResult::Ignore;
     }
     if vk == 0x1B {
-        PANEL.with(|c| {
-            if let Some(p) = c.borrow_mut().as_mut() {
-                p.listening = None;
-            }
-        });
+        set_listening(None);
+        Command::EnableHotkeys.post(state::with(|s| s.controller));
         return KeyResult::Redraw;
     }
 
@@ -1005,11 +1133,7 @@ fn on_key(vk: u32) -> KeyResult {
         Bind::Record => s.hotkeys.record_area = spec.clone(),
     });
     reload_hotkeys();
-    PANEL.with(|c| {
-        if let Some(p) = c.borrow_mut().as_mut() {
-            p.listening = None;
-        }
-    });
+    set_listening(None);
     KeyResult::Redraw
 }
 
@@ -1059,18 +1183,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 PANEL.with(|cell| {
                     if let Some(panel) = cell.borrow_mut().as_mut() {
                         let now = Instant::now();
-                        let dt = (now - panel.last_tick).as_secs_f32().min(0.05);
+                        let dt = (now - panel.last_tick).as_secs_f32().clamp(0.001, 0.03);
                         panel.last_tick = now;
-                        let moving = panel.anims.step(dt);
+                        let mut moving = panel.anims.step(dt);
+
+                        // Smooth wheel scrolling.
+                        let diff = panel.scroll_target - panel.scroll;
+                        if diff.abs() > 0.5 {
+                            panel.scroll += diff * (dt * 16.0).clamp(0.0, 1.0);
+                            moving = true;
+                        } else {
+                            panel.scroll = panel.scroll_target;
+                        }
 
                         if panel.open < 1.0 {
                             panel.open = (panel.open + dt / 0.16).min(1.0);
                         }
                         let eased = ui::ease_out(panel.open);
                         let alpha = (eased * 255.0) as u8;
+                        // Layered presentation carries its own alpha; mixing
+                        // this with SetLayeredWindowAttributes breaks it.
+                        panel.renderer.set_window_alpha(alpha);
                         let offset = ((1.0 - eased) * 14.0) as i32;
                         let width = (PANEL_W * panel.scale).round() as i32;
-                        let height = (PANEL_H * panel.scale).round() as i32;
+                        let height = (panel.dip_height * panel.scale).round() as i32;
                         apply = Some((
                             panel.base.0,
                             panel.base.1 + offset,
@@ -1082,8 +1218,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 });
 
-                if let Some((x, y, w, h, alpha, settle)) = apply {
-                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+                if let Some((x, y, w, h, _alpha, settle)) = apply {
                     let _ = SetWindowPos(
                         hwnd,
                         None,
@@ -1114,9 +1249,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 });
                 if changed {
+                    // Keep the animation timer alive: it stops once everything
+                    // settles, and hover fades need it running again.
+                    arm_animation(hwnd);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
+            }
+            WM_SETCURSOR => {
+                let hand = PANEL.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .map(|panel| panel.hover.is_some())
+                        .unwrap_or(false)
+                });
+                let which = if hand { IDC_HAND } else { IDC_ARROW };
+                if let Ok(cursor) = LoadCursorW(None, which) {
+                    let _ = SetCursor(Some(cursor));
+                }
+                LRESULT(1)
             }
             WM_LBUTTONUP => {
                 let pos = client_point(lparam);
@@ -1126,6 +1277,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let hit = panel.hit_at(pos.0, pos.1)?;
                     panel.activate(hit)
                 });
+                arm_animation(hwnd);
                 match pending {
                     Some(hit) => action(hit),
                     None => invalidate(),
@@ -1138,12 +1290,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 PANEL.with(|cell| {
                     if let Some(panel) = cell.borrow_mut().as_mut() {
                         if panel.page == Page::Settings {
-                            panel.scroll = (panel.scroll - delta * 54.0).clamp(0.0, panel.max_scroll);
+                            panel.scroll_target =
+                            (panel.scroll_target - delta * 54.0).clamp(0.0, panel.max_scroll);
                             redraw = true;
                         }
                     }
                 });
                 if redraw {
+                    // The timer may already have stopped; without this the wheel
+                    // moves the target but nothing animates towards it.
+                    arm_animation(hwnd);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
@@ -1161,7 +1317,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             WM_ACTIVATE => {
                 if (wparam.0 & 0xFFFF) == 0 {
                     let close_on_blur = state::with(|s| s.settings.close_panel_on_focus_loss);
-                    if close_on_blur {
+                    let settled = PANEL.with(|cell| {
+                        cell.borrow()
+                            .as_ref()
+                            .map(|p| p.shown_at.elapsed().as_millis() > 250)
+                            .unwrap_or(true)
+                    });
+                    if close_on_blur && settled {
                         hide();
                     }
                 }
@@ -1169,6 +1331,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
+    }
+}
+
+fn arm_animation(hwnd: HWND) {
+    PANEL.with(|cell| {
+        if let Some(panel) = cell.borrow_mut().as_mut() {
+            panel.last_tick = Instant::now();
+        }
+    });
+    unsafe {
+        SetTimer(Some(hwnd), TIMER_ANIM, 15, None);
     }
 }
 

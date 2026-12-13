@@ -3,3 +3,6 @@
 .vs/
 .idea/
 *.user
+
+# Full icon font; only the subset is embedded. Keep the source out of git.
+assets/fonts/lucide.ttf

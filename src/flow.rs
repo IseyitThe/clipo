@@ -6,7 +6,8 @@ use crate::capture::{self, Frame};
 use crate::{clipboard, encode, i18n, monitor, state, storage};
 
 /// Capture the monitor under the cursor and deliver it.
-pub fn capture_fullscreen() {    let Ok(cursor) = cursor_pos() else { return };
+pub fn capture_fullscreen() {
+    let Ok(cursor) = cursor_pos() else { return };
     let Some(mon) = monitor::at_point(cursor.0, cursor.1) else {
         return;
     };
@@ -15,6 +16,11 @@ pub fn capture_fullscreen() {    let Ok(cursor) = cursor_pos() else { return };
         Ok(f) => f,
         Err(e) => {
             eprintln!("[clipo] capture failed: {e:?}");
+            crate::toast::show(
+                crate::toast::Kind::Error,
+                &i18n::t("toast.capture_failed"),
+                None,
+            );
             return;
         }
     };
@@ -47,9 +53,14 @@ pub fn deliver(frame: &Frame, _tag: &str) {
         )
     });
 
+    let mut copied = false;
     if copy {
-        if let Err(e) = clipboard::copy_image(frame) {
-            eprintln!("[clipo] clipboard failed: {e:?}");
+        match clipboard::copy_image(frame) {
+            Ok(()) => copied = true,
+            Err(e) => {
+                eprintln!("[clipo] clipboard failed: {e:?}");
+                crate::toast::show(crate::toast::Kind::Error, &i18n::t("toast.copy_failed"), None);
+            }
         }
     }
 
@@ -60,10 +71,13 @@ pub fn deliver(frame: &Frame, _tag: &str) {
             let path: PathBuf = s.settings.output_dir().join(&name);
             (path, name)
         });
+        let mut saved = false;
         match encode::save_png(frame, &path) {
-            Ok(()) => {
+            Ok(()) => saved = true,
+            Err(e) => {
+                eprintln!("[clipo] save failed: {e:?}");
+                crate::toast::show(crate::toast::Kind::Error, &i18n::t("toast.save_failed"), None);
             }
-            Err(e) => eprintln!("[clipo] save failed: {e:?}"),
         }
         if path.exists() {
             let entry = storage::HistoryEntry {
@@ -82,6 +96,24 @@ pub fn deliver(frame: &Frame, _tag: &str) {
                 storage::save_history(&s.history);
             });
             let _ = name;
+        }
+
+        if saved {
+            let detail = std::path::Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string());
+            let (title, detail) = if copied {
+                (i18n::t("toast.copied"), detail)
+            } else {
+                (i18n::t("toast.saved_title"), detail)
+            };
+            crate::toast::show(crate::toast::Kind::Success, &title, detail.as_deref());
+        } else if copied {
+            crate::toast::show(
+                crate::toast::Kind::Success,
+                &i18n::t("toast.copied"),
+                None,
+            );
         }
     }
 }

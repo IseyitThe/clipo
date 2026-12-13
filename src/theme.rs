@@ -46,6 +46,15 @@ impl Rgba {
         }
     }
 
+    pub const fn transparent() -> Self {
+        Self {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.0,
+        }
+    }
+
     pub fn d2d(self) -> D2D1_COLOR_F {
         D2D1_COLOR_F {
             r: self.r,
@@ -97,19 +106,20 @@ pub const DARK: Palette = Palette {
 };
 
 pub const LIGHT: Palette = Palette {
-    bg: Rgba::rgb(0xFFFFFF),
-    surface: Rgba::rgb(0xF7F7F8),
-    surface_hover: Rgba::rgb(0xF0F0F1),
-    surface_active: Rgba::rgb(0xE7E7E9),
-    border: Rgba::rgb(0x000000).alpha(0.09),
-    border_strong: Rgba::rgb(0x000000).alpha(0.18),
-    text: Rgba::rgb(0x0A0A0A),
-    text_muted: Rgba::rgb(0x52525B),
-    text_faint: Rgba::rgb(0x8A8A94),
-    accent: Rgba::rgb(0x0A0A0A),
-    accent_hover: Rgba::rgb(0x262626),
-    on_accent: Rgba::rgb(0xFFFFFF),
-    danger: Rgba::rgb(0xDC2626),
-    info: Rgba::rgb(0x0070F3),
+    // Warm paper tones, so the light theme is not a cold white sheet.
+    bg: Rgba::rgb(0xFAF8F5),
+    surface: Rgba::rgb(0xF5F1EA),
+    surface_hover: Rgba::rgb(0xEDE7DE),
+    surface_active: Rgba::rgb(0xE3DCD1),
+    border: Rgba::rgb(0x3D2E1E).alpha(0.10),
+    border_strong: Rgba::rgb(0x3D2E1E).alpha(0.20),
+    text: Rgba::rgb(0x1F1A15),
+    text_muted: Rgba::rgb(0x5C5348),
+    text_faint: Rgba::rgb(0x8C8175),
+    accent: Rgba::rgb(0x1F1A15),
+    accent_hover: Rgba::rgb(0x3A2F26),
+    on_accent: Rgba::rgb(0xFAF8F5),
+    danger: Rgba::rgb(0xB3261E),
+    info: Rgba::rgb(0x0B6BCB),
     is_dark: false,
 };

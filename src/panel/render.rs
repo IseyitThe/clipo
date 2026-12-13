@@ -5,12 +5,18 @@
 //! deliberately small so the widget code above it reads like drawing code, not
 //! COM plumbing.
 
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW,
+    DIB_RGB_COLORS, DEFAULT_CHARSET, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DrawTextW, GetDC,
+    HFONT, LOGFONTW, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+};
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::core::{HSTRING, Interface, Result};
+use windows::core::{HSTRING, Result};
 
 use crate::theme::Rgba;
 
@@ -137,10 +143,42 @@ impl Font {
 // Renderer
 // ---------------------------------------------------------------------------
 
+fn corner_alpha(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
+    if r <= 0.5 {
+        return 1.0;
+    }
+    let cx = if x < r {
+        r
+    } else if x > w - r {
+        w - r
+    } else {
+        return 1.0;
+    };
+    let cy = if y < r {
+        r
+    } else if y > h - r {
+        h - r
+    } else {
+        return 1.0;
+    };
+    let dx = x - cx;
+    let dy = y - cy;
+    let d = (dx * dx + dy * dy).sqrt();
+    (r - d + 0.5).clamp(0.0, 1.0)
+}
+
 pub struct Renderer {
     factory: ID2D1Factory,
     dwrite: IDWriteFactory,
-    target: ID2D1HwndRenderTarget,
+    target: ID2D1DCRenderTarget,
+    hwnd: HWND,
+    mem_dc: windows::Win32::Graphics::Gdi::HDC,
+    dib: Option<windows::Win32::Graphics::Gdi::HBITMAP>,
+    bits: *mut u8,
+    dpi: f32,
+    icons: Vec<(String, Rect, f32, Rgba)>,
+    icon_fonts: Vec<(i32, HFONT)>,
+    alpha: u8,
     brushes: Vec<(Rgba, ID2D1SolidColorBrush)>,
     formats: Vec<(Font, IDWriteTextFormat)>,
     size: (u32, u32),
@@ -168,34 +206,117 @@ impl Renderer {
         unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc)? };
         let size = ((rc.right - rc.left) as u32, (rc.bottom - rc.top) as u32);
 
-        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-            hwnd,
-            pixelSize: D2D_SIZE_U {
-                width: size.0.max(1),
-                height: size.1.max(1),
-            },
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-        };
+        // A DC target instead of an HWND target: HWND targets block for about
+        // 13 ms per frame in EndDraw (a vsync wait), which caps the panel at
+        // roughly 30 fps and makes animation feel laggy.
+        let target = unsafe { factory.CreateDCRenderTarget(&props as *const _)? };
+        let mem_dc = unsafe { CreateCompatibleDC(None) };
+        if mem_dc.is_invalid() {
+            return Err(windows::core::Error::from_thread());
+        }
 
-        let target = unsafe {
-            factory.CreateHwndRenderTarget(&props as *const _, &hwnd_props as *const _)?
-        };
-
-        Ok(Self {
+        let mut renderer = Self {
             factory,
             dwrite,
             target,
+            hwnd,
+            mem_dc,
+            dib: None,
+            bits: std::ptr::null_mut(),
+            dpi: 96.0,
+            icons: Vec::new(),
+            icon_fonts: Vec::new(),
+            alpha: 255,
             brushes: Vec::new(),
             formats: Vec::new(),
             size,
-        })
+        };
+        renderer.allocate();
+        Ok(renderer)
+    }
+
+    fn allocate(&mut self) {
+        let (width, height) = self.size;
+        if width == 0 || height == 0 {
+            return;
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let Ok(dib) = (unsafe {
+            CreateDIBSection(Some(self.mem_dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+        }) else {
+            return;
+        };
+        unsafe {
+            SelectObject(self.mem_dc, dib.into());
+        }
+        self.bits = bits as *mut u8;
+        if let Some(old) = self.dib.replace(dib) {
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::DeleteObject(old.into());
+            }
+        }
+    }
+
+    pub fn set_window_alpha(&mut self, alpha: u8) {
+        self.alpha = alpha;
+    }
+
+    fn present(&self) {
+        let mut rc = RECT::default();
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut rc) }
+            .is_err()
+        {
+            return;
+        }
+        let dst = windows::Win32::Foundation::POINT {
+            x: rc.left,
+            y: rc.top,
+        };
+        let size = windows::Win32::Foundation::SIZE {
+            cx: self.size.0 as i32,
+            cy: self.size.1 as i32,
+        };
+        let src = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: self.alpha,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        unsafe {
+            let screen = GetDC(None);
+            let _ = windows::Win32::UI::WindowsAndMessaging::UpdateLayeredWindow(
+                self.hwnd,
+                Some(screen),
+                Some(&dst),
+                Some(&size),
+                Some(self.mem_dc),
+                Some(&src),
+                windows::Win32::Foundation::COLORREF(0),
+                Some(&blend),
+                windows::Win32::UI::WindowsAndMessaging::ULW_ALPHA,
+            );
+            let _ = ReleaseDC(None, screen);
+        }
     }
 
     pub fn size(&self) -> (u32, u32) {
         self.size
     }
 
-    pub fn set_dpi(&self, dpi: f32) {
+    pub fn set_dpi(&mut self, dpi: f32) {
+        self.dpi = dpi;
         unsafe {
             let _ = self.target.SetDpi(dpi, dpi);
         }
@@ -205,21 +326,32 @@ impl Renderer {
         if width == 0 || height == 0 {
             return;
         }
+        if self.size == (width, height) {
+            return;
+        }
         self.size = (width, height);
-        let size = D2D_SIZE_U { width, height };
+        self.allocate();
+    }
+
+    pub fn begin(&mut self) {
         unsafe {
-            let _ = self.target.Resize(&size as *const _);
+            let rc = RECT {
+                left: 0,
+                top: 0,
+                right: self.size.0 as i32,
+                bottom: self.size.1 as i32,
+            };
+            let _ = self.target.BindDC(self.mem_dc, &rc);
+            self.target.BeginDraw();
         }
     }
 
-    pub fn begin(&self) {
-        unsafe { self.target.BeginDraw() };
-    }
-
-    pub fn end(&self) {
+    pub fn end(&mut self) {
         unsafe {
             let _ = self.target.EndDraw(None, None);
         }
+        self.draw_icons();
+        self.present();
     }
 
     pub fn clear(&self, color: Rgba) {
@@ -328,6 +460,96 @@ impl Renderer {
         };
     }
 
+    /// Draw a Lucide icon centred in `rect` at `size` points.
+    /// Queue a Lucide icon. DirectWrite cannot see fonts registered with
+    /// AddFontMemResourceEx, so icons are drawn with GDI into the same surface
+    /// after Direct2D has finished the frame.
+    pub fn icon(&mut self, name: &str, rect: Rect, size: f32, color: Rgba) {
+        if crate::icons::glyph(name).is_some() {
+            self.icons.push((name.to_string(), rect, size, color));
+        }
+    }
+
+    fn draw_icons(&mut self) {
+        if self.icons.is_empty() {
+            return;
+        }
+        let scale = self.dpi / 96.0;
+        let queued = std::mem::take(&mut self.icons);
+        unsafe {
+            SetBkMode(self.mem_dc, TRANSPARENT);
+            for (name, rect, size, color) in queued {
+                let Some(ch) = crate::icons::glyph(&name) else {
+                    continue;
+                };
+                let pixel_size = (size * scale).round() as i32;
+                let font = self.icon_font(pixel_size);
+                let old = SelectObject(self.mem_dc, font.into());
+                SetTextColor(
+                    self.mem_dc,
+                    COLORREF(
+                        (color.r * 255.0) as u32
+                            | ((color.g * 255.0) as u32) << 8
+                            | ((color.b * 255.0) as u32) << 16,
+                    ),
+                );
+                let mut wide: Vec<u16> = ch.encode_utf16(&mut [0u16; 2]).to_vec();
+                let mut r = RECT {
+                    left: (rect.left * scale).round() as i32,
+                    top: (rect.top * scale).round() as i32,
+                    right: (rect.right * scale).round() as i32,
+                    bottom: (rect.bottom * scale).round() as i32,
+                };
+                let _ = DrawTextW(
+                    self.mem_dc,
+                    &mut wide,
+                    &mut r,
+                    DT_SINGLELINE | DT_CENTER | DT_VCENTER,
+                );
+                let _ = SelectObject(self.mem_dc, old);
+
+                // GDI does not write alpha; icons sit on opaque surfaces, so
+                // mark their pixels fully opaque again.
+                self.set_alpha_255(r);
+            }
+        }
+    }
+
+    fn icon_font(&mut self, pixel_size: i32) -> HFONT {
+        if let Some((_, font)) = self.icon_fonts.iter().find(|(px, _)| *px == pixel_size) {
+            return *font;
+        }
+        let mut lf = LOGFONTW::default();
+        lf.lfHeight = -pixel_size;
+        lf.lfWeight = 400;
+        lf.lfQuality = ANTIALIASED_QUALITY;
+        lf.lfCharSet = DEFAULT_CHARSET;
+        let name: Vec<u16> = crate::icons::FAMILY.encode_utf16().take(31).collect();
+        lf.lfFaceName[..name.len()].copy_from_slice(&name);
+        let font = unsafe { CreateFontIndirectW(&lf) };
+        self.icon_fonts.push((pixel_size, font));
+        font
+    }
+
+    fn set_alpha_255(&self, rect: RECT) {
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let x0 = rect.left.max(0).min(w);
+        let x1 = rect.right.max(0).min(w);
+        let y0 = rect.top.max(0).min(h);
+        let y1 = rect.bottom.max(0).min(h);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let offset = (y as isize * w as isize + x as isize) * 4 + 3;
+                unsafe {
+                    *self.bits.offset(offset) = 255;
+                }
+            }
+        }
+    }
+
     /// Measure text without drawing, using the same format cache.
     pub fn measure(&mut self, text: &str, font: &Font, max_width: f32) -> (f32, f32) {
         let format = self.format(font);
@@ -358,68 +580,91 @@ impl Renderer {
         unsafe { self.target.PopAxisAlignedClip() };
     }
 
-    /// Clip subsequent drawing to a rounded rectangle. Returns false when the
-    /// layer could not be pushed, in which case nothing needs popping.
-    pub fn push_round_clip(&self, rect: Rect, radius: f32) -> bool {
-        let rr = D2D1_ROUNDED_RECT {
-            rect: rect.to_d2d(),
-            radiusX: radius,
-            radiusY: radius,
-        };
-        let Ok(rounded) = (unsafe { self.factory.CreateRoundedRectangleGeometry(&rr) }) else {
-            return false;
-        };
-        let Ok(geometry) = rounded.cast::<ID2D1Geometry>() else {
-            return false;
-        };
-        let params = D2D1_LAYER_PARAMETERS {
-            contentBounds: rect.to_d2d(),
-            geometricMask: std::mem::ManuallyDrop::new(Some(geometry)),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            ..Default::default()
-        };
-        unsafe {
-            let _ = self.target.PushLayer(&params, None);
-        }
-        true
-    }
-
-    pub fn pop_layer(&self) {
-        unsafe {
-            let _ = self.target.PopLayer();
-        }
-    }
-
-    /// Decode a PNG and upload it as a D2D bitmap.
-    pub fn load_image(&self, path: &str) -> Option<ID2D1Bitmap> {
+    /// Decode a PNG, box-filter it down to thumbnail size and bake rounded
+    /// corners into the alpha channel, so no layer is needed to clip it.
+    pub fn load_thumb(
+        &self,
+        path: &str,
+        target_w: u32,
+        target_h: u32,
+        radius: f32,
+    ) -> Option<ID2D1Bitmap> {
         let file = std::fs::File::open(path).ok()?;
         let decoder = png::Decoder::new(std::io::BufReader::new(file));
         let mut reader = decoder.read_info().ok()?;
         let mut buffer = vec![0u8; reader.output_buffer_size()?];
         let info = reader.next_frame(&mut buffer).ok()?;
-        let width = info.width;
-        let height = info.height;
+        let (sw, sh) = (info.width, info.height);
+        if sw == 0 || sh == 0 {
+            return None;
+        }
+        let channels = match info.color_type {
+            png::ColorType::Rgba => 4usize,
+            png::ColorType::Rgb => 3,
+            _ => return None,
+        };
         let src = &buffer[..info.buffer_size()];
 
-        let mut bgra = vec![0u8; (width * height * 4) as usize];
-        match info.color_type {
-            png::ColorType::Rgba => {
-                for i in 0..(width * height) as usize {
-                    bgra[i * 4] = src[i * 4 + 2];
-                    bgra[i * 4 + 1] = src[i * 4 + 1];
-                    bgra[i * 4 + 2] = src[i * 4];
-                    bgra[i * 4 + 3] = src[i * 4 + 3];
+        // Cover-fit: the largest centred crop with the target aspect ratio.
+        let scale = (target_w as f32 / sw as f32).max(target_h as f32 / sh as f32);
+        let crop_w = ((target_w as f32 / scale) as u32).clamp(1, sw);
+        let crop_h = ((target_h as f32 / scale) as u32).clamp(1, sh);
+        let ox = (sw - crop_w) / 2;
+        let oy = (sh - crop_h) / 2;
+
+        let tw = target_w.max(1) as usize;
+        let th = target_h.max(1) as usize;
+        let mut bgra = vec![0u8; tw * th * 4];
+
+        for ty in 0..th {
+            let sy0 = oy + (ty as u32 * crop_h / th as u32);
+            let sy1 = (oy + ((ty as u32 + 1) * crop_h / th as u32))
+                .max(sy0 + 1)
+                .min(sh);
+            for tx in 0..tw {
+                let sx0 = ox + (tx as u32 * crop_w / tw as u32);
+                let sx1 = (ox + ((tx as u32 + 1) * crop_w / tw as u32))
+                    .max(sx0 + 1)
+                    .min(sw);
+                let mut acc = [0u32; 4];
+                let mut count = 0u32;
+                for y in sy0..sy1 {
+                    let row = y as usize * sw as usize * channels;
+                    for x in sx0..sx1 {
+                        let i = row + x as usize * channels;
+                        acc[0] += src[i] as u32;
+                        acc[1] += src[i + 1] as u32;
+                        acc[2] += src[i + 2] as u32;
+                        acc[3] += if channels == 4 {
+                            src[i + 3] as u32
+                        } else {
+                            255
+                        };
+                        count += 1;
+                    }
                 }
+                let c = count.max(1);
+                let (r, g, b, a) = (
+                    (acc[0] / c) as u8,
+                    (acc[1] / c) as u8,
+                    (acc[2] / c) as u8,
+                    (acc[3] / c) as u8,
+                );
+                let alpha = corner_alpha(
+                    tx as f32 + 0.5,
+                    ty as f32 + 0.5,
+                    tw as f32,
+                    th as f32,
+                    radius,
+                );
+                let a = (a as f32 * alpha) as u8;
+                let i = (ty * tw + tx) * 4;
+                // Premultiplied, because that is how the bitmap is created.
+                bgra[i] = (b as u32 * a as u32 / 255) as u8;
+                bgra[i + 1] = (g as u32 * a as u32 / 255) as u8;
+                bgra[i + 2] = (r as u32 * a as u32 / 255) as u8;
+                bgra[i + 3] = a;
             }
-            png::ColorType::Rgb => {
-                for i in 0..(width * height) as usize {
-                    bgra[i * 4] = src[i * 3 + 2];
-                    bgra[i * 4 + 1] = src[i * 3 + 1];
-                    bgra[i * 4 + 2] = src[i * 3];
-                    bgra[i * 4 + 3] = 255;
-                }
-            }
-            _ => return None,
         }
 
         let props = D2D1_BITMAP_PROPERTIES {
@@ -433,25 +678,123 @@ impl Renderer {
         unsafe {
             self.target
                 .CreateBitmap(
-                    D2D_SIZE_U { width, height },
+                    D2D_SIZE_U {
+                        width: tw as u32,
+                        height: th as u32,
+                    },
                     Some(bgra.as_ptr() as *const core::ffi::c_void),
-                    width * 4,
+                    tw as u32 * 4,
                     &props as *const _,
                 )
                 .ok()
         }
     }
 
+    /// Decode an embedded logo, crop it to its visible pixels, scale it to
+    /// `target_h` and tint it. Returns the bitmap and its width in pixels.
+    pub fn load_logo(
+        &self,
+        bytes: &[u8],
+        target_h: u32,
+        color: Rgba,
+    ) -> Option<(ID2D1Bitmap, u32)> {
+        let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+        let mut reader = decoder.read_info().ok()?;
+        let mut buffer = vec![0u8; reader.output_buffer_size()?];
+        let info = reader.next_frame(&mut buffer).ok()?;
+        let (sw, sh) = (info.width, info.height);
+        let channels = match info.color_type {
+            png::ColorType::Rgba => 4usize,
+            png::ColorType::Rgb => 3,
+            _ => return None,
+        };
+        let src = &buffer[..info.buffer_size()];
+        let alpha_at = |x: u32, y: u32| -> u8 {
+            if channels == 4 {
+                src[(y as usize * sw as usize + x as usize) * channels + 3]
+            } else {
+                255
+            }
+        };
+
+        // Trim empty margins so the mark sits flush against the layout.
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (sw, sh, 0u32, 0u32);
+        for y in 0..sh {
+            for x in 0..sw {
+                if alpha_at(x, y) > 8 {
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                }
+            }
+        }
+        if max_x <= min_x || max_y <= min_y {
+            return None;
+        }
+        let crop_w = max_x - min_x + 1;
+        let crop_h = max_y - min_y + 1;
+
+        let th = target_h.max(1);
+        let tw = ((crop_w as f32 * th as f32 / crop_h as f32).round() as u32).max(1);
+        let mut bgra = vec![0u8; (tw * th * 4) as usize];
+
+        for ty in 0..th {
+            let sy0 = min_y + (ty * crop_h / th);
+            let sy1 = (min_y + ((ty + 1) * crop_h / th)).max(sy0 + 1).min(sh);
+            for tx in 0..tw {
+                let sx0 = min_x + (tx * crop_w / tw);
+                let sx1 = (min_x + ((tx + 1) * crop_w / tw)).max(sx0 + 1).min(sw);
+                let mut acc = 0u32;
+                let mut count = 0u32;
+                for y in sy0..sy1 {
+                    for x in sx0..sx1 {
+                        acc += alpha_at(x, y) as u32;
+                        count += 1;
+                    }
+                }
+                let a = if count > 0 { (acc / count) as f32 / 255.0 } else { 0.0 };
+                let i = ((ty * tw + tx) * 4) as usize;
+                // Premultiplied, so the tint stays clean at the edges.
+                bgra[i] = (color.b * color.a * a * 255.0) as u8;
+                bgra[i + 1] = (color.g * color.a * a * 255.0) as u8;
+                bgra[i + 2] = (color.r * color.a * a * 255.0) as u8;
+                bgra[i + 3] = (a * 255.0) as u8;
+            }
+        }
+
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let bitmap = unsafe {
+            self.target
+                .CreateBitmap(
+                    D2D_SIZE_U { width: tw, height: th },
+                    Some(bgra.as_ptr() as *const core::ffi::c_void),
+                    tw * 4,
+                    &props as *const _,
+                )
+                .ok()?
+        };
+        Some((bitmap, tw))
+    }
+
     pub fn bitmap(&self, bitmap: &ID2D1Bitmap, dest: Rect) {
         let r = dest.to_d2d();
-        unsafe {
+        let result = unsafe {
             self.target.DrawBitmap(
                 bitmap,
                 Some(&r as *const _),
                 1.0,
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                 None,
-            );
-        }
+            )
+        };
+        let _ = result;
     }
 }

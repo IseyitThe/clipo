@@ -84,6 +84,103 @@ impl Surface {
     }
 }
 
+impl Surface {
+    /// A blank surface, used as a back buffer so a frame is never shown
+    /// half-painted.
+    pub fn blank(width: i32, height: i32) -> Option<Self> {
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        unsafe {
+            let hdc = CreateCompatibleDC(None);
+            if hdc.is_invalid() {
+                return None;
+            }
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let Ok(bitmap) = CreateDIBSection(Some(hdc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            else {
+                let _ = DeleteDC(hdc);
+                return None;
+            };
+            let old = SelectObject(hdc, bitmap.into());
+            Some(Self {
+                hdc,
+                bitmap,
+                old,
+                width,
+                height,
+                bgra: bits as *mut u8,
+            })
+        }
+    }
+}
+
+/// Coverage of a pixel centre inside a rounded rectangle, 0..1.
+fn coverage(x: f32, y: f32, rect: RECT, radius: f32) -> f32 {
+    let left = rect.left as f32;
+    let top = rect.top as f32;
+    let right = rect.right as f32;
+    let bottom = rect.bottom as f32;
+    let r = radius.min((right - left) * 0.5).min((bottom - top) * 0.5);
+    let cx = x.clamp(left + r, right - r);
+    let cy = y.clamp(top + r, bottom - r);
+    let dx = x - cx;
+    let dy = y - cy;
+    let d = (dx * dx + dy * dy).sqrt() - r;
+    (0.5 - d).clamp(0.0, 1.0)
+}
+
+fn blend(dst: u8, src: f32, amount: f32) -> u8 {
+    (dst as f32 * (1.0 - amount) + src * amount).clamp(0.0, 255.0) as u8
+}
+
+impl Surface {
+    /// Antialiased rounded rectangle, written straight into the surface.
+    /// The GDI RoundRect primitive has hard, stair-stepped corners.
+    pub fn fill_round_aa(&self, rect: RECT, color: u32, radius: f32) {
+        if self.bgra.is_null() {
+            return;
+        }
+        // COLORREF is 0x00BBGGRR: the low byte is red.
+        let r = (color & 0xFF) as f32;
+        let g = ((color >> 8) & 0xFF) as f32;
+        let b = ((color >> 16) & 0xFF) as f32;
+
+        let x0 = rect.left.max(0);
+        let y0 = rect.top.max(0);
+        let x1 = rect.right.min(self.width);
+        let y1 = rect.bottom.min(self.height);
+
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let cov = coverage(x as f32 + 0.5, y as f32 + 0.5, rect, radius);
+                if cov <= 0.002 {
+                    continue;
+                }
+                let offset = (y as isize * self.width as isize + x as isize) * 4;
+                unsafe {
+                    let p = self.bgra.offset(offset);
+                    *p = blend(*p, b, cov);
+                    *p.add(1) = blend(*p.add(1), g, cov);
+                    *p.add(2) = blend(*p.add(2), r, cov);
+                }
+            }
+        }
+    }
+}
+
 impl Drop for Surface {
     fn drop(&mut self) {
         unsafe {

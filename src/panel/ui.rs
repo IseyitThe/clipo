@@ -332,7 +332,7 @@ impl<H: Copy + Eq> Ui<'_, H> {
         self.r.fill(Rect::new(x, y, w, 1.0), self.p.border);
     }
 
-    pub fn glyph_button(&mut self, hit: H, key: &'static str, rect: Rect, glyph: &str) {
+    pub fn glyph_button(&mut self, hit: H, key: &'static str, rect: Rect, icon: &str) {
         let (_, t) = self.interact(hit, key, rect);
         if t > 0.01 {
             self.r.fill_round(
@@ -342,7 +342,7 @@ impl<H: Copy + Eq> Ui<'_, H> {
             );
         }
         let color = self.p.text_muted.mix(self.p.text, t);
-        self.text_centered(glyph, Font::new("Segoe UI Symbol", 13.0), rect, color);
+        self.r.icon(icon, rect, 16.0, color);
     }
 }
 

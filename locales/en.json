@@ -73,6 +73,7 @@
 
   "toast.copied": "Copied to clipboard",
   "toast.saved": "Saved {path}",
+  "toast.saved_title": "Saved to file",
   "toast.capture_failed": "Capture failed",
   "toast.copy_failed": "Could not copy",
   "toast.save_failed": "Could not save",

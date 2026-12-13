@@ -72,6 +72,7 @@
   "settings.about.licenses": "Açık kaynak lisansları",
 
   "toast.copied": "Panoya kopyalandı",
+  "toast.saved_title": "Dosyaya kaydedildi",
   "toast.saved": "Kaydedildi: {path}",
   "toast.capture_failed": "Yakalama başarısız",
   "toast.copy_failed": "Kopyalanamadı",

@@ -16,6 +16,9 @@ pub enum Command {
     OpenSettings = 4,
     Quit = 5,
     ReloadHotkeys = 6,
+    ShowTrayMenu = 7,
+    DisableHotkeys = 8,
+    EnableHotkeys = 9,
 }
 
 impl Command {
@@ -33,6 +36,9 @@ impl Command {
             4 => Self::OpenSettings,
             5 => Self::Quit,
             6 => Self::ReloadHotkeys,
+            7 => Self::ShowTrayMenu,
+            8 => Self::DisableHotkeys,
+            9 => Self::EnableHotkeys,
             _ => return None,
         })
     }

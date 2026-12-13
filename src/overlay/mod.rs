@@ -32,6 +32,8 @@ struct OverlayWin {
     size: (i32, i32),
     dim: gdi::Surface,
     bright: gdi::Surface,
+    /// Offscreen frame: everything is drawn here, then blitted in one go.
+    back: gdi::Surface,
 }
 
 struct Session {
@@ -105,12 +107,14 @@ pub fn select_area() -> Option<Frame> {
         };
         let dim = gdi::Surface::from_frame(&frames[i], Some(0.45))?;
         let bright = gdi::Surface::from_frame(&frames[i], None)?;
+        let back = gdi::Surface::blank(m.rect.w, m.rect.h)?;
         windows.push(OverlayWin {
             hwnd,
             origin: (m.rect.x, m.rect.y),
             size: (m.rect.w, m.rect.h),
             dim,
             bright,
+            back,
         });
     }
 
@@ -147,7 +151,7 @@ pub fn select_area() -> Option<Frame> {
 
     for hwnd in &handles {
         unsafe {
-            ShowWindow(*hwnd, SW_SHOWNOACTIVATE);
+            let _ = ShowWindow(*hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
                 *hwnd,
                 Some(HWND_TOPMOST),
@@ -363,7 +367,7 @@ fn clip_to_monitors(rect: &RectI, monitors: &[Monitor], x: i32, y: i32) -> RectI
     RectI::new(left, top, (right - left).max(1), (bottom - top).max(1))
 }
 
-fn paint(hwnd: HWND, dc: HDC) {
+fn paint(hwnd: HWND, ps_dc: HDC) {
     SESSION.with(|cell| {
         let guard = cell.borrow();
         let Some(session) = guard.as_ref() else {
@@ -380,6 +384,9 @@ fn paint(hwnd: HWND, dc: HDC) {
             right: w,
             bottom: h,
         };
+
+        // Draw into the back buffer, then present it with a single blit.
+        let dc = win.back.hdc;
 
         // Frozen, darkened desktop.
         gdi::blit(dc, &win.dim, full, 0, 0, w, h);
@@ -431,7 +438,7 @@ fn paint(hwnd: HWND, dc: HDC) {
                     right: pill_x + pill_w,
                     bottom: pill_y + pill_h,
                 };
-                gdi::round_rect(dc, pill, ACCENT, 13);
+                win.back.fill_round_aa(pill, ACCENT, pill_h as f32 / 2.0);
                 session.pill_font.draw(
                     dc,
                     &label,
@@ -474,10 +481,12 @@ fn paint(hwnd: HWND, dc: HDC) {
                 right: (w + width) / 2,
                 bottom: 28 + 42,
             };
-            gdi::round_rect(dc, bar, HINT_BG, 12);
+            win.back.fill_round_aa(bar, HINT_BG, 12.0);
             session.hint_font.draw(dc, &hint, bar, TEXT, true);
         }
 
+        // One blit to the window: no partial frames, no flicker.
+        gdi::blit(ps_dc, &win.back, full, 0, 0, w, h);
     });
 }
 
