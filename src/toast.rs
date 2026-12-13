@@ -29,6 +29,9 @@ const ICON: f32 = 26.0;
 const GAP: f32 = 12.0;
 const RADIUS: f32 = 18.0;
 
+/// The card itself is half transparent; text and icons stay solid so they
+/// remain readable.
+const SURFACE_ALPHA: f32 = 0.35;
 const FADE_IN: f32 = 0.14;
 const HOLD: f32 = 2.2;
 const FADE_OUT: f32 = 0.20;
@@ -241,8 +244,15 @@ fn paint(hwnd: HWND) {
         let renderer = &mut toast.renderer;
         renderer.begin();
         renderer.clear(Rgba::transparent());
-        renderer.fill_round(root, RADIUS, palette.surface);
-        renderer.stroke_round(root, RADIUS, 1.0, palette.border);
+        // A faint black halo keeps the edge readable over bright wallpapers
+        // without needing a blur.
+        renderer.fill_round(
+            Rect::new(-2.0, -1.0, width + 4.0, HEIGHT + 3.0),
+            RADIUS + 2.0,
+            Rgba::rgb(0x000000).alpha(0.18),
+        );
+        renderer.fill_round(root, RADIUS, palette.surface.alpha(SURFACE_ALPHA));
+        renderer.stroke_round(root, RADIUS, 1.0, palette.border.alpha(0.14));
 
         let disc = Rect::new(PADDING, (HEIGHT - ICON) / 2.0, ICON, ICON);
         renderer.fill_round(disc, ICON / 2.0, accent.alpha(0.16));
@@ -268,7 +278,7 @@ fn paint(hwnd: HWND) {
                 &detail,
                 Font::new(TEXT_FAMILY, 11.0),
                 Rect::new(text_x, 28.0, text_w, 16.0),
-                palette.text_muted,
+                palette.text.alpha(0.82),
             );
         }
 

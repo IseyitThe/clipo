@@ -534,23 +534,26 @@ impl Renderer {
                     ),
                 );
                 let mut wide: Vec<u16> = ch.encode_utf16(&mut [0u16; 2]).to_vec();
-                let mut r = RECT {
+                let icon_rect = RECT {
                     left: (rect.left * scale).round() as i32,
                     top: (rect.top * scale).round() as i32,
                     right: (rect.right * scale).round() as i32,
                     bottom: (rect.bottom * scale).round() as i32,
                 };
+                let before = self.copy_rect(icon_rect);
+                let mut target = icon_rect;
                 let _ = DrawTextW(
                     self.mem_dc,
                     &mut wide,
-                    &mut r,
+                    &mut target,
                     DT_SINGLELINE | DT_CENTER | DT_VCENTER,
                 );
                 let _ = SelectObject(self.mem_dc, old);
 
-                // GDI does not write alpha; icons sit on opaque surfaces, so
-                // mark their pixels fully opaque again.
-                self.set_alpha_255(r);
+                // GDI does not write alpha, so any pixel the glyph touched is
+                // made opaque again; untouched pixels keep their real alpha,
+                // which matters on the translucent toast.
+                self.repair_alpha(icon_rect, &before);
             }
         }
     }
@@ -571,6 +574,56 @@ impl Renderer {
         font
     }
 
+    fn copy_rect(&self, rect: RECT) -> Vec<u8> {
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let x0 = rect.left.max(0).min(w);
+        let x1 = rect.right.max(0).min(w);
+        let y0 = rect.top.max(0).min(h);
+        let y1 = rect.bottom.max(0).min(h);
+        if x1 <= x0 || y1 <= y0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(((x1 - x0) * (y1 - y0) * 4) as usize);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let offset = (y as isize * w as isize + x as isize) * 4;
+                unsafe {
+                    let p = self.bits.offset(offset);
+                    out.extend_from_slice(std::slice::from_raw_parts(p, 4));
+                }
+            }
+        }
+        out
+    }
+
+    fn repair_alpha(&self, rect: RECT, before: &[u8]) {
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let x0 = rect.left.max(0).min(w);
+        let x1 = rect.right.max(0).min(w);
+        let y0 = rect.top.max(0).min(h);
+        let y1 = rect.bottom.max(0).min(h);
+        if x1 <= x0 || y1 <= y0 || before.is_empty() {
+            return;
+        }
+        let mut i = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let offset = (y as isize * w as isize + x as isize) * 4;
+                unsafe {
+                    let p = self.bits.offset(offset);
+                    let changed = *p != before[i]
+                        || *p.add(1) != before[i + 1]
+                        || *p.add(2) != before[i + 2];
+                    if changed {
+                        *p.add(3) = 255;
+                    }
+                }
+                i += 4;
+            }
+        }
+    }
+
+    #[allow(dead_code)]
     fn set_alpha_255(&self, rect: RECT) {
         let (w, h) = (self.size.0 as i32, self.size.1 as i32);
         let x0 = rect.left.max(0).min(w);
