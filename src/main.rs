@@ -7,6 +7,7 @@ mod clipboard;
 mod controller;
 mod dialogs;
 mod encode;
+mod files;
 mod flow;
 mod fonts;
 mod hotkeys;

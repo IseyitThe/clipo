@@ -75,7 +75,8 @@ pub fn deliver(frame: &Frame, _tag: &str) {
             (path, name)
         });
         let mut saved = false;
-        match encode::save_png(frame, &path) {
+        let (format, quality) = state::with(|s| (s.settings.image_format, s.settings.jpeg_quality));
+        match encode::save(frame, &path, format, quality) {
             Ok(()) => saved = true,
             Err(e) => {
                 eprintln!("[clipo] save failed: {e:?}");

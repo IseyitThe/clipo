@@ -24,8 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::app::Command;
-use crate::storage::{Settings, ThemeMode};
-use crate::{autostart, dialogs, hotkeys, i18n, state, storage, theme};
+use crate::storage::{ImageFormat, Settings, ThemeMode};
+use crate::{autostart, dialogs, files, hotkeys, i18n, state, storage, theme};
 use render::{Font, Rect, Renderer};
 use ui::{DISPLAY_FAMILY, TEXT_FAMILY, Ui};
 
@@ -88,6 +88,11 @@ enum Hit {
     PatternShort,
     PatternLong,
     PatternPlain,
+    FormatPng,
+    FormatJpeg,
+    JpegQuality,
+    Recent(usize),
+    RecentReveal(usize),
     BindArea,
     BindFullscreen,
     BindPanel,
@@ -428,26 +433,29 @@ impl Panel {
     }
 
     /// Mutate panel-local state only, and say what the caller should run next.
-    /// Follow the pointer along the volume track. The settings file is left
-    /// alone here; only the release saves it.
-    fn set_volume_at(&mut self, x: f32) -> bool {
-        let Some((_, rect)) = self
-            .hits
-            .iter()
-            .find(|(hit, _)| *hit == Hit::SoundVolume)
-        else {
+    /// Follow the pointer along a slider. The settings file is left alone here;
+    /// only the release saves it.
+    fn set_slider_at(&mut self, hit: Hit, x: f32) -> bool {
+        let Some((_, rect)) = self.hits.iter().find(|(h, _)| *h == hit) else {
             return false;
         };
         let knob = 14.0;
         let left = rect.left + knob / 2.0;
         let width = (rect.width() - knob).max(1.0);
         let progress = ((x - left) / width).clamp(0.0, 1.0);
-        let value = (progress * 100.0).round() as u8;
-        let current = state::with(|s| s.settings.sound_volume);
+        let value = (progress * 100.0).round().clamp(1.0, 100.0) as u8;
+
+        let current = state::with(|s| match hit {
+            Hit::JpegQuality => s.settings.jpeg_quality,
+            _ => s.settings.sound_volume,
+        });
         if value == current {
             return false;
         }
-        state::with(|s| s.settings.sound_volume = value);
+        state::with(|s| match hit {
+            Hit::JpegQuality => s.settings.jpeg_quality = value,
+            _ => s.settings.sound_volume = value,
+        });
         true
     }
 
@@ -559,6 +567,21 @@ fn action(hit: Hit) {
         Hit::PatternShort => update(|s| s.filename_pattern = "clipo_{date}_{time}".into()),
         Hit::PatternLong => update(|s| s.filename_pattern = "Screenshot {date} {time}".into()),
         Hit::PatternPlain => update(|s| s.filename_pattern = "{date}_{time}".into()),
+        Hit::FormatPng => update(|s| s.image_format = ImageFormat::Png),
+        Hit::FormatJpeg => update(|s| s.image_format = ImageFormat::Jpeg),
+        Hit::JpegQuality => {
+            storage::save_settings(&state::with(|s| s.settings.clone()));
+        }
+        Hit::Recent(index) => {
+            if let Some(path) = state::with(|s| s.history.get(index).map(|e| e.path.clone())) {
+                files::open(&path);
+            }
+        }
+        Hit::RecentReveal(index) => {
+            if let Some(path) = state::with(|s| s.history.get(index).map(|e| e.path.clone())) {
+                files::reveal(&path);
+            }
+        }
         Hit::BindArea | Hit::BindFullscreen | Hit::BindPanel | Hit::BindRecord => {
             let bind = match hit {
                 Hit::BindArea => Bind::Area,
@@ -679,7 +702,8 @@ fn draw_home(
         let mut y = 296.0;
         for (index, (path, w, h)) in history.iter().enumerate() {
             let row = root.at(16.0, y, PANEL_W - 32.0, 64.0);
-            ui.card(row, 16.0);
+            let (hovered, t) = ui.interact(Hit::Recent(index), "row.recent", row);
+            ui.card_hover(row, 16.0, t);
             let thumb = row.at(8.0, 8.0, 84.0, 48.0);
             ui.r.fill_round(thumb, 11.0, ui.p.surface_active);
 
@@ -709,6 +733,11 @@ fn draw_home(
                 row.at(102.0, 34.0, row.width() - 122.0, 16.0),
                 ui.p.text_faint,
             );
+            // A folder button on hover; a plain click opens the file itself.
+            if hovered {
+                let button = Rect::new(row.right - 44.0, row.top + 18.0, 28.0, 28.0);
+                ui.glyph_button(Hit::RecentReveal(index), "g.reveal", button, "folder");
+            }
             y += 72.0;
         }
     }
@@ -814,12 +843,15 @@ fn draw_settings(
 
     // -- output -------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.output"));
-    let output_rows: &[f32] = if settings.save_to_file {
-        &[54.0, 54.0, 62.0, 80.0]
+    let mut output_rows: Vec<f32> = if settings.save_to_file {
+        vec![54.0, 54.0, 62.0, 80.0, 54.0]
     } else {
-        &[54.0, 54.0]
+        vec![54.0, 54.0]
     };
-    col = card(ui, content, y, output_rows);
+    if settings.save_to_file && settings.image_format == ImageFormat::Jpeg {
+        output_rows.push(44.0);
+    }
+    col = card(ui, content, y, &output_rows);
     let mut ry = col.top;
 
     let toggles = [
@@ -893,6 +925,49 @@ fn draw_settings(
             ui.interact(hit, "chip.pattern", chip);
             ui.chip(chip, pattern, settings.filename_pattern == pattern);
             x += w + 6.0;
+        }
+        ry += 80.0;
+
+        // Format and quality are file concerns too.
+        let row = Rect::new(col.left, ry, col.width(), 54.0);
+        setting_row(ui, row, &i18n::t("settings.image_format"), None, true);
+        let seg = Rect::new(row.right - 130.0, row.top + 13.0, 130.0, 28.0);
+        let selected = match settings.image_format {
+            ImageFormat::Jpeg => 1,
+            _ => 0,
+        };
+        let png = i18n::t("settings.format.png");
+        let jpeg = i18n::t("settings.format.jpeg");
+        ui.segmented(
+            &[Hit::FormatPng, Hit::FormatJpeg],
+            seg,
+            &[png.as_str(), jpeg.as_str()],
+            selected,
+        );
+        ry += 54.0;
+
+        if settings.image_format == ImageFormat::Jpeg {
+            let row = Rect::new(col.left, ry, col.width(), 44.0);
+            ui.text(
+                &i18n::t("settings.quality"),
+                Font::new(TEXT_FAMILY, 11.0),
+                row.at(16.0, 14.0, 110.0, 16.0),
+                ui.p.text_muted,
+            );
+            let quality = settings.jpeg_quality;
+            ui.slider(
+                Hit::JpegQuality,
+                "h.quality",
+                Rect::new(row.left + 116.0, row.top + 8.0, row.width() - 172.0, 28.0),
+                quality,
+            );
+            let percent = format!("{quality}%");
+            ui.text(
+                &percent,
+                Font::new(TEXT_FAMILY, 11.0),
+                row.at(row.width() - 46.0, 14.0, 42.0, 16.0),
+                ui.p.text_faint,
+            );
         }
     }
 
@@ -1348,7 +1423,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return false;
                     }
                     match panel.drag {
-                        Some(Hit::SoundVolume) => panel.set_volume_at(pos.0),
+                        Some(hit @ (Hit::SoundVolume | Hit::JpegQuality)) => {
+                            panel.set_slider_at(hit, pos.0)
+                        }
                         _ => false,
                     }
                 });
@@ -1395,9 +1472,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let Some(panel) = guard.as_mut() else { return false };
                     panel.drag = None;
                     match panel.hit_at(pos.0, pos.1) {
-                        Some(Hit::SoundVolume) => {
-                            panel.drag = Some(Hit::SoundVolume);
-                            panel.set_volume_at(pos.0)
+                        Some(hit @ (Hit::SoundVolume | Hit::JpegQuality)) => {
+                            panel.drag = Some(hit);
+                            panel.set_slider_at(hit, pos.0)
                         }
                         _ => false,
                     }
@@ -1412,12 +1489,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let pos = client_point(lparam);
                 let was_dragging = PANEL.with(|cell| {
                     let mut guard = cell.borrow_mut();
-                    guard.as_mut().and_then(|p| p.drag.take()).is_some()
+                    guard.as_mut().and_then(|p| p.drag.take())
                 });
-                if was_dragging {
+                if let Some(hit) = was_dragging {
                     // Dragging only changes the value; the release is what
-                    // writes it to disk and plays a preview.
-                    action(Hit::SoundVolume);
+                    // writes it to disk (and previews the click).
+                    action(hit);
                     return LRESULT(0);
                 }
                 let pending = PANEL.with(|cell| {
