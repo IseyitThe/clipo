@@ -292,7 +292,7 @@ impl Renderer {
         self.alpha = alpha;
     }
 
-    fn present(&self) {
+    pub fn present(&self) {
         let mut rc = RECT::default();
         if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(self.hwnd, &mut rc) }
             .is_err()
@@ -367,21 +367,30 @@ impl Renderer {
     }
 
     pub fn end(&mut self) {
-        self.end_with(None);
+        self.flush();
+        self.present();
     }
 
-    /// Finish the frame, optionally drawing a previous frame on top of it,
-    /// shifted by `dx` pixels and faded to `alpha`. Used for page transitions:
-    /// the outgoing page slides away while the new one shows underneath.
-    pub fn end_with(&mut self, overlay: Option<(&[u8], i32, u8)>) {
+    /// End the Direct2D frame and draw the GDI icons, leaving the buffer ready
+    /// for raw pixel work. Pair with [`Self::present`].
+    pub fn flush(&mut self) {
         unsafe {
             let _ = self.target.EndDraw(None, None);
         }
         self.draw_icons();
-        if let Some((snapshot, dx, alpha)) = overlay {
-            self.composite(snapshot, dx, alpha);
+    }
+
+    /// Shift everything drawn from here on by `dx` DIPs. Reset with `0.0`.
+    /// Used to slide a page in during a transition.
+    pub fn set_translate(&mut self, dx: f32) {
+        let transform = if dx.abs() < 0.01 {
+            windows::Foundation::Numerics::Matrix3x2::identity()
+        } else {
+            windows::Foundation::Numerics::Matrix3x2::translation(dx, 0.0)
+        };
+        unsafe {
+            self.target.SetTransform(&transform);
         }
-        self.present();
     }
 
     /// A copy of the framebuffer as it stands, for use with [`Self::end_with`].
@@ -393,9 +402,20 @@ impl Renderer {
         unsafe { std::slice::from_raw_parts(self.bits, len).to_vec() }
     }
 
+    /// Put a saved frame back into the buffer, as the base for the next
+    /// composite. Anything outside the saved pixels is cleared to transparent.
+    pub fn restore(&self, snapshot: &[u8]) {
+        let len = self.size.0 as usize * self.size.1 as usize * 4;
+        if snapshot.len() < len || self.bits.is_null() {
+            return;
+        }
+        let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, len) };
+        dst.copy_from_slice(&snapshot[..len]);
+    }
+
     /// Source-over composite of a snapshot onto the framebuffer. Both are
     /// premultiplied BGRA, so the maths is a straight multiply and add.
-    fn composite(&self, snapshot: &[u8], dx: i32, alpha: u8) {
+    pub fn overlay(&self, snapshot: &[u8], dx: i32, alpha: u8) {
         let (width, height) = (self.size.0 as i32, self.size.1 as i32);
         let len = width as usize * height as usize * 4;
         if alpha == 0 || snapshot.len() < len || self.bits.is_null() {

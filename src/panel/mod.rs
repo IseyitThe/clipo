@@ -396,9 +396,17 @@ impl Panel {
         }
 
         self.renderer.begin();
-        // Transparent outside the panel shape; the rounded fill below is what
-        // the window shows.
         self.renderer.clear(crate::theme::Rgba::transparent());
+
+        // The page on its way in slides over the page being left, which stays
+        // still underneath it. One move, no double motion.
+        let slide = if self.page_t < 1.0 {
+            let eased = ui::ease_out(self.page_t);
+            self.page_dir * (1.0 - eased) * 14.0 * self.scale
+        } else {
+            0.0
+        };
+        self.renderer.set_translate(slide);
         self.renderer.fill_round(root, RADIUS, palette.bg);
         let history: Vec<(String, u32, u32)> = state::with(|s| {
             s.history
@@ -438,18 +446,19 @@ impl Panel {
                 Page::Settings => draw_settings(&mut ui, root, scroll, listening, root.height()),
             }
         };
-        // The leftover page slides away while the new one shows underneath.
-        let overlay = if self.page_t < 1.0 {
-            let eased = ui::ease_out(self.page_t);
-            let dx = (-self.page_dir * (1.0 - eased) * 28.0 * self.scale).round() as i32;
-            let alpha = ((1.0 - eased) * 255.0).round().clamp(0.0, 255.0) as u8;
-            self.page_snapshot
-                .as_deref()
-                .map(|snapshot| (snapshot, dx, alpha))
-        } else {
-            None
-        };
-        self.renderer.end_with(overlay);
+        // Put the page being left back underneath, then lay the incoming page
+        // on top of it at its shifted position.
+        self.renderer.set_translate(0.0);
+        self.renderer.flush();
+        if slide != 0.0 {
+            let incoming = self.renderer.snapshot();
+            if let Some(previous) = self.page_snapshot.take() {
+                self.renderer.restore(&previous);
+                self.renderer.overlay(&incoming, 0, 255);
+                self.page_snapshot = Some(previous);
+            }
+        }
+        self.renderer.present();
 
         let viewport = self.dip_height - 62.0 - 16.0;
         self.max_scroll = (content_height - viewport).max(0.0);
@@ -1408,7 +1417,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         // Page transition: 0 -> 1, then the stale frame is
                         // dropped so the copy does not sit in memory.
                         if panel.page_t < 1.0 {
-                            panel.page_t = (panel.page_t + dt / 0.22).min(1.0);
+                            panel.page_t = (panel.page_t + dt / 0.20).min(1.0);
                             moving = true;
                             if panel.page_t >= 1.0 {
                                 panel.page_snapshot = None;
