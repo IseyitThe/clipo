@@ -74,7 +74,6 @@ enum Hit {
     Close,
     LangEn,
     LangTr,
-    CycleTheme,
     ThemeSystem,
     ThemeDark,
     ThemeLight,
@@ -531,14 +530,6 @@ fn action(hit: Hit) {
             update(|s| s.language = "tr".into());
             i18n::init("tr");
         }
-        Hit::CycleTheme => {
-            let next = if palette().is_dark {
-                ThemeMode::Light
-            } else {
-                ThemeMode::Dark
-            };
-            update(|s| s.theme = next);
-        }
         Hit::ThemeSystem => update(|s| s.theme = ThemeMode::System),
         Hit::ThemeDark => update(|s| s.theme = ThemeMode::Dark),
         Hit::ThemeLight => update(|s| s.theme = ThemeMode::Light),
@@ -626,17 +617,7 @@ fn draw_home(
         ui.p.text_faint,
     );
 
-        let theme_icon = match state::with(|s| s.settings.theme) {
-        ThemeMode::Light => "sun",
-        ThemeMode::Dark => "moon",
-        ThemeMode::System => "monitor",
-    };
-    ui.glyph_button(
-        Hit::CycleTheme,
-        "g.theme",
-        root.at(PANEL_W - 20.0 - 28.0 - 34.0, 14.0, 28.0, 28.0),
-        theme_icon,
-    );
+    
     ui.glyph_button(
         Hit::Settings,
         "g.settings",
@@ -833,7 +814,12 @@ fn draw_settings(
 
     // -- output -------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.output"));
-    col = card(ui, content, y, &[54.0, 54.0, 62.0, 80.0]);
+    let output_rows: &[f32] = if settings.save_to_file {
+        &[54.0, 54.0, 62.0, 80.0]
+    } else {
+        &[54.0, 54.0]
+    };
+    col = card(ui, content, y, output_rows);
     let mut ry = col.top;
 
     let toggles = [
@@ -873,39 +859,43 @@ fn draw_settings(
         ry += 54.0;
     }
 
-    let row = Rect::new(col.left, ry, col.width(), 62.0);
-    let folder = settings.output_dir().to_string_lossy().to_string();
-    setting_row(ui, row, &i18n::t("settings.save_dir"), Some(&folder), true);
-    ui.button(
-        Hit::PickFolder,
-        "b.folder",
-        Rect::new(row.right - 76.0, row.top + 16.0, 76.0, 28.0),
-        &i18n::t("settings.browse"),
-        false,
-    );
-    ry += 62.0;
+    // The folder and the name only matter when a file is written.
+    if settings.save_to_file {
+        let row = Rect::new(col.left, ry, col.width(), 62.0);
+        let folder = settings.output_dir().to_string_lossy().to_string();
+        setting_row(ui, row, &i18n::t("settings.save_dir"), Some(&folder), true);
+        ui.button(
+            Hit::PickFolder,
+            "b.folder",
+            Rect::new(row.right - 76.0, row.top + 16.0, 76.0, 28.0),
+            &i18n::t("settings.browse"),
+            false,
+        );
+        ry += 62.0;
 
-    let row = Rect::new(col.left, ry, col.width(), 80.0);
-    setting_row(
-        ui,
-        row,
-        &i18n::t("settings.filename"),
-        Some(&i18n::t("settings.filename.hint")),
-        false,
-    );
-    let chips = [
-        (Hit::PatternShort, "clipo_{date}_{time}"),
-        (Hit::PatternLong, "clipo_{date}"),
-        (Hit::PatternPlain, "{date}_{time}"),
-    ];
-    let mut x = col.left + 4.0;
-    for (hit, pattern) in chips {
-        let w = 14.0 + pattern.chars().count() as f32 * 5.9;
-        let chip = Rect::new(x, row.top + 48.0, w, 24.0);
-        ui.interact(hit, "chip.pattern", chip);
-        ui.chip(chip, pattern, settings.filename_pattern == pattern);
-        x += w + 6.0;
+        let row = Rect::new(col.left, ry, col.width(), 80.0);
+        setting_row(
+            ui,
+            row,
+            &i18n::t("settings.filename"),
+            Some(&i18n::t("settings.filename.hint")),
+            false,
+        );
+        let chips = [
+            (Hit::PatternShort, "clipo_{date}_{time}"),
+            (Hit::PatternLong, "clipo_{date}"),
+            (Hit::PatternPlain, "{date}_{time}"),
+        ];
+        let mut x = col.left + 4.0;
+        for (hit, pattern) in chips {
+            let w = 14.0 + pattern.chars().count() as f32 * 5.9;
+            let chip = Rect::new(x, row.top + 48.0, w, 24.0);
+            ui.interact(hit, "chip.pattern", chip);
+            ui.chip(chip, pattern, settings.filename_pattern == pattern);
+            x += w + 6.0;
+        }
     }
+
     y = col.bottom + 18.0;
 
     // -- feedback -----------------------------------------------------------
