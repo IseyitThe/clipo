@@ -356,3 +356,153 @@ impl Drop for Text {
         }
     }
 }
+
+// -- cursor ----------------------------------------------------------------
+
+thread_local! {
+    /// The pen cursor, built once. Windows keeps the handle for the life of
+    /// the process, so there is no reason to make another.
+    static PEN_CURSOR: std::cell::Cell<Option<windows::Win32::UI::WindowsAndMessaging::HCURSOR>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// A pencil cursor that matches the toolbar icon: white glyph, dark rim so it
+/// reads on both bright and dark pixels, hotspot on the tip.
+pub fn pen_cursor() -> Option<windows::Win32::UI::WindowsAndMessaging::HCURSOR> {
+    use windows::Win32::UI::WindowsAndMessaging::HCURSOR;
+    PEN_CURSOR.with(|slot| {
+        if let Some(cursor) = slot.get() {
+            return Some(cursor);
+        }
+        let cursor: HCURSOR = build_pen_cursor()?;
+        slot.set(Some(cursor));
+        Some(cursor)
+    })
+}
+
+fn build_pen_cursor() -> Option<windows::Win32::UI::WindowsAndMessaging::HCURSOR> {
+    use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HCURSOR, HICON, ICONINFO};
+
+    const SIZE: i32 = 32;
+    let count = (SIZE * SIZE) as usize;
+
+    unsafe {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: SIZE,
+                biHeight: -SIZE,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let color = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+        if bits.is_null() {
+            let _ = DeleteObject(color.into());
+            return None;
+        }
+
+        let dc = CreateCompatibleDC(None);
+        let old = SelectObject(dc, color.into());
+        let glyph = crate::icons::glyph("pencil")?;
+        // Lucide is a stroke font, so one pass leaves a hollow outline at this
+        // size. Two by two passes close the body into a solid pencil.
+        let font = Text::with_family(24, true, crate::icons::FAMILY)?;
+        let text = glyph.to_string();
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (0, 2)] {
+            font.draw(
+                dc,
+                &text,
+                RECT {
+                    left: dx,
+                    top: dy,
+                    right: SIZE + dx,
+                    bottom: SIZE + dy,
+                },
+                0x00FF_FFFF,
+                true,
+            );
+        }
+        let _ = SelectObject(dc, old);
+        let _ = DeleteDC(dc);
+
+        // GDI leaves alpha at zero: turn the glyph's brightness into coverage,
+        // then add a rim one pixel out so the cursor stays visible on white.
+        let px = bits as *mut u8;
+        let mut coverage = vec![0u8; count];
+        for i in 0..count {
+            let p = px.add(i * 4);
+            coverage[i] = (*p).max(*p.add(1)).max(*p.add(2));
+        }
+        let mut outline = vec![false; count];
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let i = (y * SIZE + x) as usize;
+                if coverage[i] > 10 {
+                    continue;
+                }
+                let solid = |dx: i32, dy: i32| {
+                    let nx = x + dx;
+                    let ny = y + dy;
+                    nx >= 0
+                        && ny >= 0
+                        && nx < SIZE
+                        && ny < SIZE
+                        && coverage[(ny * SIZE + nx) as usize] > 40
+                };
+                outline[i] = solid(1, 0) || solid(-1, 0) || solid(0, 1) || solid(0, -1);
+            }
+        }
+        let mut tip = (2_i32, SIZE - 6);
+        let mut best = i32::MIN;
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let i = (y * SIZE + x) as usize;
+                if coverage[i] > 40 && y - x > best {
+                    best = y - x;
+                    tip = (x, y);
+                }
+            }
+        }
+        for i in 0..count {
+            let p = px.add(i * 4);
+            let c = coverage[i];
+            if c > 0 {
+                // Icon bitmaps take straight alpha, not premultiplied.
+                *p = 255;
+                *p.add(1) = 255;
+                *p.add(2) = 255;
+                *p.add(3) = c;
+            } else if outline[i] {
+                *p = 0;
+                *p.add(1) = 0;
+                *p.add(2) = 0;
+                *p.add(3) = 120;
+            } else {
+                *p = 0;
+                *p.add(1) = 0;
+                *p.add(2) = 0;
+                *p.add(3) = 0;
+            }
+        }
+
+
+        let mask = CreateBitmap(SIZE, SIZE, 1, 1, None);
+        let icon = ICONINFO {
+            fIcon: false.into(),
+            xHotspot: tip.0 as u32,
+            yHotspot: tip.1 as u32,
+            hbmMask: mask,
+            hbmColor: color,
+        };
+        let created: HICON = CreateIconIndirect(&icon).ok()?;
+        let cursor = HCURSOR(created.0);
+        let _ = DeleteObject(color.into());
+        let _ = DeleteObject(mask.into());
+        Some(cursor)
+    }
+}

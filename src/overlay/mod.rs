@@ -475,14 +475,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_SETCURSOR => {
-                // A hand over the toolbar, a crosshair over the image.
-                let hand = SESSION.with(|cell| {
+                // A hand over the toolbar, a pencil for the pen, a crosshair
+                // otherwise.
+                // Ask Windows where the pointer really is: the shape must be
+                // right even before the first motion message arrives.
+                let (cx, cy) = cursor_pos();
+                let (hand, pen) = SESSION.with(|cell| {
                     let guard = cell.borrow();
                     let Some(session) = guard.as_ref() else {
-                        return false;
+                        return (false, false);
                     };
                     let Some(ed) = session.editor.as_ref() else {
-                        return false;
+                        return (false, false);
                     };
                     let monitor = editor::monitor_for(
                         &session.monitors,
@@ -490,10 +494,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         ed.origin.1 + ed.size.1 / 2,
                     );
                     let layout = editor::layout(ed.rect(), ed.scale, monitor);
-                    editor::hit_test(&layout, session.cursor.0, session.cursor.1).is_some()
+                    let over_tools = editor::hit_test(&layout, cx, cy).is_some();
+                    let pen = !over_tools && ed.tool == editor::Tool::Pen && ed.contains(cx, cy);
+                    (over_tools, pen)
                 });
-                let which = if hand { IDC_HAND } else { IDC_CROSS };
-                let _ = SetCursor(Some(LoadCursorW(None, which).unwrap_or_default()));
+                if hand {
+                    if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
+                        let _ = SetCursor(Some(cursor));
+                    }
+                } else if pen {
+                    if let Some(cursor) = gdi::pen_cursor() {
+                        let _ = SetCursor(Some(cursor));
+                    }
+                } else if let Ok(cursor) = LoadCursorW(None, IDC_CROSS) {
+                    let _ = SetCursor(Some(cursor));
+                }
                 LRESULT(1)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
