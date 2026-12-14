@@ -67,6 +67,7 @@ pub fn deliver(frame: &Frame, _tag: &str) {
         }
     }
 
+    let mut saved_path: Option<PathBuf> = None;
     if save {
         let (path, name) = state::with(|s| {
             let stamp = storage::chrono_like::Stamp::now();
@@ -74,10 +75,9 @@ pub fn deliver(frame: &Frame, _tag: &str) {
             let path: PathBuf = s.settings.output_dir().join(&name);
             (path, name)
         });
-        let mut saved = false;
         let (format, quality) = state::with(|s| (s.settings.image_format, s.settings.jpeg_quality));
         match encode::save(frame, &path, format, quality) {
-            Ok(()) => saved = true,
+            Ok(()) => {}
             Err(e) => {
                 eprintln!("[clipo] save failed: {e:?}");
                 crate::toast::show(crate::toast::Kind::Error, &i18n::t("toast.save_failed"), None);
@@ -100,24 +100,37 @@ pub fn deliver(frame: &Frame, _tag: &str) {
                 storage::save_history(&s.history);
             });
             let _ = name;
+            saved_path = Some(path);
         }
+    }
 
-        if saved {
-            let detail = std::path::Path::new(&path)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string());
-            let (title, detail) = if copied {
-                (i18n::t("toast.copied"), detail)
-            } else {
-                (i18n::t("toast.saved_title"), detail)
-            };
-            crate::toast::show(crate::toast::Kind::Success, &title, detail.as_deref());
-        } else if copied {
-            crate::toast::show(
-                crate::toast::Kind::Success,
-                &i18n::t("toast.copied"),
-                None,
-            );
+    // One toast for the outcome, whichever combination is enabled. A failure
+    // already reported itself above, so it is not repeated here.
+    let detail = saved_path.as_ref().and_then(|path| {
+        path.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+    });
+    match (copied, saved_path.is_some()) {
+        (true, _) => crate::toast::show(
+            crate::toast::Kind::Success,
+            &i18n::t("toast.copied"),
+            detail.as_deref(),
+        ),
+        (false, true) => crate::toast::show(
+            crate::toast::Kind::Success,
+            &i18n::t("toast.saved_title"),
+            detail.as_deref(),
+        ),
+        (false, false) => {
+            // Both destinations are off, so say that instead of doing nothing
+            // silently. If one of them was on, it failed and already spoke.
+            if !copy && !save {
+                crate::toast::show(
+                    crate::toast::Kind::Info,
+                    &i18n::t("toast.nowhere"),
+                    Some(&i18n::t("toast.nowhere_hint")),
+                );
+            }
         }
     }
 }

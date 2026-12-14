@@ -82,6 +82,8 @@
   "toast.saved": "Kaydedildi: {path}",
   "toast.capture_failed": "Yakalama başarısız",
   "toast.copy_failed": "Kopyalanamadı",
+  "toast.nowhere": "Bu görüntüyle yapılacak bir şey yok",
+  "toast.nowhere_hint": "Ayarlardan kopyalamayı veya kaydetmeyi aç",
   "toast.save_failed": "Kaydedilemedi",
 
   "common.done": "Tamam",

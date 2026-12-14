@@ -82,6 +82,8 @@
   "toast.saved_title": "Saved to file",
   "toast.capture_failed": "Capture failed",
   "toast.copy_failed": "Could not copy",
+  "toast.nowhere": "Nothing to do with this shot",
+  "toast.nowhere_hint": "Turn on copy or save in Settings",
   "toast.save_failed": "Could not save",
 
   "common.done": "Done",
