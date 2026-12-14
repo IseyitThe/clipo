@@ -15,6 +15,7 @@ mod monitor;
 mod overlay;
 mod panel;
 mod icons;
+mod sound;
 mod state;
 mod storage;
 mod theme;

@@ -45,6 +45,9 @@ pub fn deliver_region(rect: monitor::RectI) {
 
 /// Copy and/or save according to settings, then update history.
 pub fn deliver(frame: &Frame, _tag: &str) {
+    // The click belongs to the moment of capture, not to the copy/save work.
+    crate::sound::play_shutter();
+
     let (copy, save, limit) = state::with(|s| {
         (
             s.settings.copy_to_clipboard,

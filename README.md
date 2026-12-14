@@ -80,3 +80,13 @@ powershell -File scripts\dev-overlay.ps1              # fake a drag, check the c
 ```
 
 They screenshot into `%LOCALAPPDATA%\Temp\opencode`.
+
+## Third-party assets
+
+All are embedded in the binary.
+
+| Asset | Source | Licence |
+| --- | --- | --- |
+| Outfit typeface | google/fonts | SIL Open Font License 1.1 |
+| Lucide icons | lucide.dev | ISC |
+| Shutter sound (camera-shutter-1-shot) | Woven SFX, assets.sfx.woven.video | CC0 1.0 |
