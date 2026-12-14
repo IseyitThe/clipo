@@ -116,6 +116,11 @@ pub struct Panel {
     logo_dark: bool,
     hover: Option<Hit>,
     drag: Option<Hit>,
+    /// The page being left, kept as a framebuffer copy so it can slide away
+    /// while the new page fades up underneath. Freed when the transition ends.
+    page_snapshot: Option<Vec<u8>>,
+    page_t: f32,
+    page_dir: f32,
     anims: ui::Anims,
     mouse: (f32, f32),
     dip_height: f32,
@@ -240,6 +245,10 @@ pub fn hide() {
                 Command::EnableHotkeys.post(state::with(|s| s.controller));
             }
             panel.hidden_at = Instant::now();
+            // A transition cannot finish while the window is hidden, and its
+            // copy would otherwise stay in memory until the next page change.
+            panel.page_t = 1.0;
+            panel.page_snapshot = None;
         }
     });
 }
@@ -324,6 +333,9 @@ impl Panel {
             logo_dark: false,
             hover: None,
             drag: None,
+            page_snapshot: None,
+            page_t: 1.0,
+            page_dir: 1.0,
             anims: ui::Anims::new(),
             mouse: (-1.0, -1.0),
             open: 0.0,
@@ -426,7 +438,18 @@ impl Panel {
                 Page::Settings => draw_settings(&mut ui, root, scroll, listening, root.height()),
             }
         };
-        self.renderer.end();
+        // The leftover page slides away while the new one shows underneath.
+        let overlay = if self.page_t < 1.0 {
+            let eased = ui::ease_out(self.page_t);
+            let dx = (-self.page_dir * (1.0 - eased) * 28.0 * self.scale).round() as i32;
+            let alpha = ((1.0 - eased) * 255.0).round().clamp(0.0, 255.0) as u8;
+            self.page_snapshot
+                .as_deref()
+                .map(|snapshot| (snapshot, dx, alpha))
+        } else {
+            None
+        };
+        self.renderer.end_with(overlay);
 
         let viewport = self.dip_height - 62.0 - 16.0;
         self.max_scroll = (content_height - viewport).max(0.0);
@@ -459,15 +482,25 @@ impl Panel {
         true
     }
 
+    /// Note that a page change is starting. The framebuffer still holds the
+    /// page being left, so a copy keeps it visible for the slide.
+    fn start_page_switch(&mut self, dir: f32) {
+        self.page_snapshot = Some(self.renderer.snapshot());
+        self.page_t = 0.0;
+        self.page_dir = dir;
+    }
+
     fn activate(&mut self, hit: Hit) -> Option<Hit> {
         match hit {
             Hit::Settings => {
+                self.start_page_switch(1.0);
                 self.page = Page::Settings;
                 self.scroll = 0.0;
                 self.scroll_target = 0.0;
                 None
             }
             Hit::Home => {
+                self.start_page_switch(-1.0);
                 self.page = Page::Home;
                 self.scroll = 0.0;
                 self.scroll_target = 0.0;
@@ -1371,6 +1404,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
                         if panel.open < 1.0 {
                             panel.open = (panel.open + dt / 0.16).min(1.0);
+                        }
+                        // Page transition: 0 -> 1, then the stale frame is
+                        // dropped so the copy does not sit in memory.
+                        if panel.page_t < 1.0 {
+                            panel.page_t = (panel.page_t + dt / 0.22).min(1.0);
+                            moving = true;
+                            if panel.page_t >= 1.0 {
+                                panel.page_snapshot = None;
+                            }
                         }
                         let eased = ui::ease_out(panel.open);
                         let alpha = (eased * 255.0) as u8;

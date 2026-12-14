@@ -367,11 +367,69 @@ impl Renderer {
     }
 
     pub fn end(&mut self) {
+        self.end_with(None);
+    }
+
+    /// Finish the frame, optionally drawing a previous frame on top of it,
+    /// shifted by `dx` pixels and faded to `alpha`. Used for page transitions:
+    /// the outgoing page slides away while the new one shows underneath.
+    pub fn end_with(&mut self, overlay: Option<(&[u8], i32, u8)>) {
         unsafe {
             let _ = self.target.EndDraw(None, None);
         }
         self.draw_icons();
+        if let Some((snapshot, dx, alpha)) = overlay {
+            self.composite(snapshot, dx, alpha);
+        }
         self.present();
+    }
+
+    /// A copy of the framebuffer as it stands, for use with [`Self::end_with`].
+    pub fn snapshot(&self) -> Vec<u8> {
+        let len = self.size.0 as usize * self.size.1 as usize * 4;
+        if self.bits.is_null() || len == 0 {
+            return Vec::new();
+        }
+        unsafe { std::slice::from_raw_parts(self.bits, len).to_vec() }
+    }
+
+    /// Source-over composite of a snapshot onto the framebuffer. Both are
+    /// premultiplied BGRA, so the maths is a straight multiply and add.
+    fn composite(&self, snapshot: &[u8], dx: i32, alpha: u8) {
+        let (width, height) = (self.size.0 as i32, self.size.1 as i32);
+        let len = width as usize * height as usize * 4;
+        if alpha == 0 || snapshot.len() < len || self.bits.is_null() {
+            return;
+        }
+        let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, len) };
+        let a = alpha as u32;
+
+        for y in 0..height {
+            let row = (y * width) as usize * 4;
+            for x in 0..width {
+                let sx = x - dx;
+                if sx < 0 || sx >= width {
+                    continue;
+                }
+                let si = row + sx as usize * 4;
+                let sa = snapshot[si + 3] as u32;
+                if sa == 0 {
+                    continue;
+                }
+                let di = row + x as usize * 4;
+                let fa = sa * a / 255;
+                if fa == 0 {
+                    continue;
+                }
+                let inv = 255 - fa;
+                for channel in 0..3 {
+                    let src = snapshot[si + channel] as u32 * a / 255;
+                    let dst_value = dst[di + channel] as u32;
+                    dst[di + channel] = (src + dst_value * inv / 255).min(255) as u8;
+                }
+                dst[di + 3] = (fa + dst[di + 3] as u32 * inv / 255).min(255) as u8;
+            }
+        }
     }
 
     pub fn clear(&self, color: Rgba) {
