@@ -84,6 +84,8 @@ pub struct Settings {
     pub include_cursor: bool,
 
     pub play_sound: bool,
+    /// Shutter click loudness, 0..=100.
+    pub sound_volume: u8,
     pub show_toast: bool,
     pub start_with_windows: bool,
     pub close_panel_on_focus_loss: bool,
@@ -108,6 +110,7 @@ impl Default for Settings {
             include_cursor: true,
 
             play_sound: true,
+            sound_volume: 70,
             show_toast: true,
             start_with_windows: false,
             close_panel_on_focus_loss: true,

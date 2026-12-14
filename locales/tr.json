@@ -57,6 +57,7 @@
   "settings.quality": "JPEG kalitesi",
   "settings.include_cursor": "Fare imlecini dahil et",
   "settings.play_sound": "Deklanşör sesi çal",
+  "settings.sound_volume": "Ses düzeyi",
   "settings.show_toast": "Bildirim göster",
   "settings.history_limit": "Geçmişte tut",
   "settings.hotkeys.capture_area": "Alan yakala",

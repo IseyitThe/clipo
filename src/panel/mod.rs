@@ -82,6 +82,7 @@ enum Hit {
     ToggleSave,
     ToggleCursor,
     ToggleSound,
+    SoundVolume,
     ToggleToast,
     ToggleAutostart,
     PickFolder,
@@ -110,6 +111,7 @@ pub struct Panel {
     logo_width: f32,
     logo_dark: bool,
     hover: Option<Hit>,
+    drag: Option<Hit>,
     anims: ui::Anims,
     mouse: (f32, f32),
     dip_height: f32,
@@ -317,6 +319,7 @@ impl Panel {
             logo_width: 0.0,
             logo_dark: false,
             hover: None,
+            drag: None,
             anims: ui::Anims::new(),
             mouse: (-1.0, -1.0),
             open: 0.0,
@@ -426,6 +429,29 @@ impl Panel {
     }
 
     /// Mutate panel-local state only, and say what the caller should run next.
+    /// Follow the pointer along the volume track. The settings file is left
+    /// alone here; only the release saves it.
+    fn set_volume_at(&mut self, x: f32) -> bool {
+        let Some((_, rect)) = self
+            .hits
+            .iter()
+            .find(|(hit, _)| *hit == Hit::SoundVolume)
+        else {
+            return false;
+        };
+        let knob = 14.0;
+        let left = rect.left + knob / 2.0;
+        let width = (rect.width() - knob).max(1.0);
+        let progress = ((x - left) / width).clamp(0.0, 1.0);
+        let value = (progress * 100.0).round() as u8;
+        let current = state::with(|s| s.settings.sound_volume);
+        if value == current {
+            return false;
+        }
+        state::with(|s| s.settings.sound_volume = value);
+        true
+    }
+
     fn activate(&mut self, hit: Hit) -> Option<Hit> {
         match hit {
             Hit::Settings => {
@@ -520,6 +546,12 @@ fn action(hit: Hit) {
         Hit::ToggleSave => update(|s| s.save_to_file = !s.save_to_file),
         Hit::ToggleCursor => update(|s| s.include_cursor = !s.include_cursor),
         Hit::ToggleSound => update(|s| s.play_sound = !s.play_sound),
+        Hit::SoundVolume => {
+            storage::save_settings(&state::with(|s| s.settings.clone()));
+            if state::with(|s| s.settings.play_sound) {
+                crate::sound::play_shutter();
+            }
+        }
         Hit::ToggleToast => update(|s| s.show_toast = !s.show_toast),
         Hit::ToggleAutostart => {
             let enabled = !autostart::is_enabled();
@@ -808,22 +840,6 @@ fn draw_settings(
             "h.cursor",
             "v.cursor",
         ),
-        (
-            Hit::ToggleSound,
-            "settings.play_sound",
-            "",
-            settings.play_sound,
-            "h.sound",
-            "v.sound",
-        ),
-        (
-            Hit::ToggleToast,
-            "settings.show_toast",
-            "",
-            settings.show_toast,
-            "h.toast",
-            "v.toast",
-        ),
     ];
 
     for (hit, label, hint, value, hover_key, value_key) in toggles {
@@ -843,6 +859,52 @@ fn draw_settings(
         );
         y += 54.0;
     }
+
+    // Sound: the toggle, then the volume slider it controls.
+    let row = Rect::new(content.left, y, content.width(), 54.0);
+    setting_row(ui, row, &i18n::t("settings.play_sound"), None);
+    ui.toggle(
+        Hit::ToggleSound,
+        "h.sound",
+        "v.sound",
+        Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
+        settings.play_sound,
+    );
+    y += 54.0;
+
+    let row = Rect::new(content.left, y, content.width(), 44.0);
+    ui.text(
+        &i18n::t("settings.sound_volume"),
+        Font::new(TEXT_FAMILY, 11.0),
+        row.at(16.0, 14.0, 90.0, 16.0),
+        ui.p.text_muted,
+    );
+    let value = settings.sound_volume;
+    ui.slider(
+        Hit::SoundVolume,
+        "h.volume",
+        Rect::new(row.left + 96.0, row.top + 8.0, row.width() - 152.0, 28.0),
+        value,
+    );
+    let percent = format!("{value}%");
+    ui.text(
+        &percent,
+        Font::new(TEXT_FAMILY, 11.0),
+        row.at(row.width() - 46.0, 14.0, 42.0, 16.0),
+        ui.p.text_faint,
+    );
+    y += 44.0;
+
+    let row = Rect::new(content.left, y, content.width(), 54.0);
+    setting_row(ui, row, &i18n::t("settings.show_toast"), None);
+    ui.toggle(
+        Hit::ToggleToast,
+        "h.toast",
+        "v.toast",
+        Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
+        settings.show_toast,
+    );
+    y += 54.0;
 
     let row = Rect::new(content.left, y, content.width(), 62.0);
     let folder = settings.output_dir().to_string_lossy().to_string();
@@ -1238,6 +1300,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             WM_MOUSEMOVE => {
                 let pos = client_point(lparam);
                 let mut changed = false;
+                // A slider keeps following the pointer while the button is down.
+                let still_down = (wparam.0 & 0x0001) != 0;
+                let dragging = PANEL.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let Some(panel) = guard.as_mut() else { return false };
+                    // A release outside the window never reaches us, so drop
+                    // the drag as soon as the button is seen up.
+                    if !still_down {
+                        panel.drag = None;
+                        return false;
+                    }
+                    match panel.drag {
+                        Some(Hit::SoundVolume) => panel.set_volume_at(pos.0),
+                        _ => false,
+                    }
+                });
+                if dragging {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                    arm_animation(hwnd);
+                    return LRESULT(0);
+                }
                 PANEL.with(|cell| {
                     if let Some(panel) = cell.borrow_mut().as_mut() {
                         let hit = panel.hit_at(pos.0, pos.1);
@@ -1269,8 +1352,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 LRESULT(1)
             }
+            WM_LBUTTONDOWN => {
+                let pos = client_point(lparam);
+                let grabbed = PANEL.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let Some(panel) = guard.as_mut() else { return false };
+                    panel.drag = None;
+                    match panel.hit_at(pos.0, pos.1) {
+                        Some(Hit::SoundVolume) => {
+                            panel.drag = Some(Hit::SoundVolume);
+                            panel.set_volume_at(pos.0)
+                        }
+                        _ => false,
+                    }
+                });
+                if grabbed {
+                    arm_animation(hwnd);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
             WM_LBUTTONUP => {
                 let pos = client_point(lparam);
+                let was_dragging = PANEL.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    guard.as_mut().and_then(|p| p.drag.take()).is_some()
+                });
+                if was_dragging {
+                    // Dragging only changes the value; the release is what
+                    // writes it to disk and plays a preview.
+                    action(Hit::SoundVolume);
+                    return LRESULT(0);
+                }
                 let pending = PANEL.with(|cell| {
                     let mut guard = cell.borrow_mut();
                     let panel = guard.as_mut()?;

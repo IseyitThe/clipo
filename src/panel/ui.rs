@@ -85,6 +85,41 @@ impl<H: Copy + Eq> Ui<'_, H> {
         (hovered, ease_out(current))
     }
 
+    /// A horizontal slider, 0..=100. The whole rect is grabbable, which is
+    /// why callers pass a row-height rect rather than the thin track.
+    pub fn slider(&mut self, hit: H, key: &'static str, rect: Rect, value: u8) {
+        let (_, t) = self.interact(hit, key, rect);
+        let knob = 14.0;
+        let track_h = 5.0;
+        let left = rect.left + knob / 2.0;
+        let width = (rect.width() - knob).max(1.0);
+        let progress = (value as f32 / 100.0).clamp(0.0, 1.0);
+        let center = rect.top + rect.height() / 2.0;
+
+        let track = Rect::new(left, center - track_h / 2.0, width, track_h);
+        self.r.fill_round(track, track_h / 2.0, self.p.surface_active);
+
+        let filled = Rect::new(
+            track.left,
+            track.top,
+            (width * progress).max(track_h),
+            track_h,
+        );
+        self.r.fill_round(
+            filled,
+            track_h / 2.0,
+            self.p.text_faint.mix(self.p.text_muted, t),
+        );
+
+        let knob_rect = Rect::new(
+            left + width * progress - knob / 2.0,
+            center - knob / 2.0,
+            knob,
+            knob,
+        );
+        self.r.fill_round(knob_rect, knob / 2.0, self.p.text);
+    }
+
     pub fn text(&mut self, text: &str, font: Font, rect: Rect, color: Rgba) {
         self.r.text(text, font, rect, color);
     }

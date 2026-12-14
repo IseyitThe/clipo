@@ -57,6 +57,7 @@
   "settings.quality": "JPEG quality",
   "settings.include_cursor": "Include mouse cursor",
   "settings.play_sound": "Play shutter sound",
+  "settings.sound_volume": "Volume",
   "settings.show_toast": "Show notification",
   "settings.history_limit": "Keep in history",
   "settings.hotkeys.capture_area": "Capture area",
