@@ -53,6 +53,10 @@ ICONS = [
     "power",
     "mouse-pointer-2",
     "app-window",
+    "pencil",
+    "arrow-up-right",
+    "square",
+    "undo-2",
 ]
 
 

@@ -127,6 +127,40 @@ impl Surface {
     }
 }
 
+impl Surface {
+    /// A filled anti-aliased dot, used to build smooth thick lines.
+    pub fn dot(&self, cx: f32, cy: f32, radius: f32, color: u32) {
+        let rect = RECT {
+            left: (cx - radius).floor() as i32,
+            top: (cy - radius).floor() as i32,
+            right: (cx + radius).ceil() as i32,
+            bottom: (cy + radius).ceil() as i32,
+        };
+        self.fill_round_aa(rect, color, radius);
+    }
+
+    /// A thick line with soft edges: dots walked along every segment. GDI's own
+    /// pens cannot anti-alias, and annotations are small and close up, so the
+    /// difference is easy to see.
+    pub fn stroke(&self, points: &[(f32, f32)], width: f32, color: u32) {
+        let radius = (width * 0.5).max(0.6);
+        for pair in points.windows(2) {
+            let (x0, y0) = pair[0];
+            let (x1, y1) = pair[1];
+            let (dx, dy) = (x1 - x0, y1 - y0);
+            let length = (dx * dx + dy * dy).sqrt();
+            let steps = (length / radius.max(0.6)).ceil().max(1.0) as i32;
+            for step in 0..=steps {
+                let t = step as f32 / steps as f32;
+                self.dot(x0 + dx * t, y0 + dy * t, radius, color);
+            }
+        }
+        if points.len() == 1 {
+            self.dot(points[0].0, points[0].1, radius, color);
+        }
+    }
+}
+
 /// Coverage of a pixel centre inside a rounded rectangle, 0..1.
 fn coverage(x: f32, y: f32, rect: RECT, radius: f32) -> f32 {
     let left = rect.left as f32;

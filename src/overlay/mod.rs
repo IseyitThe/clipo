@@ -5,6 +5,7 @@
 //! with GDI from pre-captured bitmaps, so the whole thing appears instantly and
 //! the desktop never repaints underneath.
 
+mod editor;
 mod gdi;
 
 use std::cell::RefCell;
@@ -55,6 +56,8 @@ struct Session {
     hint_key: gdi::Text,
     hint_icon: gdi::Text,
     pill_font: gdi::Text,
+    /// Present once an area is chosen: the annotation canvas and tools.
+    editor: Option<editor::Editor>,
 }
 
 thread_local! {
@@ -147,6 +150,7 @@ pub fn select_area() -> Option<Frame> {
             window_rects,
             hint_monitor,
             hint_scale,
+            editor: None,
             hint_font: gdi::Text::new(px(13.0), false).unwrap(),
             hint_key: gdi::Text::new(px(12.0), true).unwrap(),
             hint_icon: gdi::Text::with_family(px(16.0), false, crate::icons::FAMILY).unwrap(),
@@ -211,6 +215,11 @@ pub fn select_area() -> Option<Frame> {
     }
 
     let session = session?;
+    // An annotation canvas already holds exactly the pixels to hand back, with
+    // the drawing baked in.
+    if let Some(editor) = session.editor {
+        return session.result.map(|_| editor.to_frame());
+    }
     let rect = session.result?;
     capture::stitch(&rect, &session.monitors, &session.frames)
 }
@@ -266,6 +275,19 @@ fn finish(rect: Option<RectI>) {
     });
 }
 
+/// Accept the annotated area and hand it back.
+fn confirm_edit() {
+    let rect = SESSION.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .and_then(|s| s.editor.as_ref())
+            .map(|ed| ed.rect())
+    });
+    if let Some(rect) = rect {
+        finish(Some(rect));
+    }
+}
+
 fn virtual_point(win_hwnd: HWND, lparam: LPARAM) -> (i32, i32) {
     let local_x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
     let local_y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
@@ -294,13 +316,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let (x, y) = virtual_point(hwnd, lparam);
                 let changed = SESSION.with(|cell| {
                     let mut guard = cell.borrow_mut();
-                    match guard.as_mut() {
-                        Some(session) if session.cursor != (x, y) => {
-                            session.cursor = (x, y);
-                            true
+                    let Some(session) = guard.as_mut() else {
+                        return false;
+                    };
+                    let moved = session.cursor != (x, y);
+                    session.cursor = (x, y);
+                    if session.editor.as_mut().is_some_and(|ed| ed.current.is_some()) {
+                        if let Some(ed) = session.editor.as_mut() {
+                            ed.drag(x, y);
                         }
-                        _ => false,
+                        return true;
                     }
+                    moved
                 });
                 if changed {
                     invalidate_all();
@@ -309,56 +336,164 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = virtual_point(hwnd, lparam);
-                SESSION.with(|cell| {
-                    if let Some(session) = cell.borrow_mut().as_mut() {
-                        session.anchor = Some((x, y));
-                        session.cursor = (x, y);
-                        session.dragging = true;
+                let mut confirm = false;
+                let changed = SESSION.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let Some(session) = guard.as_mut() else {
+                        return false;
+                    };
+                    session.cursor = (x, y);
+
+                    if let Some(ed) = session.editor.as_mut() {
+                        let monitor = editor::monitor_for(
+                            &session.monitors,
+                            ed.origin.0 + ed.size.0 / 2,
+                            ed.origin.1 + ed.size.1 / 2,
+                        );
+                        let layout = editor::layout(ed.rect(), ed.scale, monitor);
+                        match editor::hit_test(&layout, x, y) {
+                            Some(editor::ToolbarHit::Tool(tool)) => ed.tool = tool,
+                            Some(editor::ToolbarHit::Color(color)) => ed.color = color,
+                            Some(editor::ToolbarHit::Confirm) => confirm = true,
+                            None => {
+                                if ed.contains(x, y) {
+                                    ed.begin(x, y);
+                                }
+                            }
+                        }
+                        return true;
                     }
+
+                    session.anchor = Some((x, y));
+                    session.dragging = true;
+                    true
                 });
-                invalidate_all();
+                if confirm {
+                    confirm_edit();
+                } else if changed {
+                    invalidate_all();
+                }
                 LRESULT(0)
             }
             WM_LBUTTONUP => {
                 let (x, y) = virtual_point(hwnd, lparam);
-                let rect = SESSION.with(|cell| {
+                let mut start: Option<RectI> = None;
+                let mut redraw = false;
+                SESSION.with(|cell| {
                     let mut guard = cell.borrow_mut();
                     let Some(session) = guard.as_mut() else {
-                        return None;
+                        return;
                     };
                     session.cursor = (x, y);
                     session.dragging = false;
+
+                    // Editing: the release finishes the shape being drawn.
+                    if let Some(ed) = session.editor.as_mut() {
+                        ed.commit();
+                        redraw = true;
+                        return;
+                    }
+
                     let selection = session.selection();
-                    selection.filter(|r| r.w >= 4 && r.h >= 4).or_else(|| {
+                    start = selection.filter(|r| r.w >= 8 && r.h >= 8).or_else(|| {
                         // A click picks the window under the pointer.
                         session
                             .window_rects
                             .iter()
                             .find(|r| r.contains(x, y))
                             .map(|r| clip_to_monitors(r, &session.monitors, x, y))
-                            .filter(|r| r.w >= 4 && r.h >= 4)
-                    })
+                            .filter(|r| r.w >= 8 && r.h >= 8)
+                    });
                 });
-                finish(rect);
+
+                if let Some(rect) = start {
+                    SESSION.with(|cell| {
+                        if let Some(session) = cell.borrow_mut().as_mut() {
+                            let editor = editor::Editor::new(rect, &session.monitors, &session.frames);
+                            session.editor = editor;
+                        }
+                    });
+                    invalidate_all();
+                } else if redraw {
+                    invalidate_all();
+                }
                 LRESULT(0)
             }
             WM_RBUTTONUP => {
                 let (x, y) = virtual_point(hwnd, lparam);
+                let mut undone = false;
                 let rect = SESSION.with(|cell| {
-                    cell.borrow()
-                        .as_ref()
-                        .and_then(|s| s.monitors.iter().find(|m| m.rect.contains(x, y)))
+                    let mut guard = cell.borrow_mut();
+                    let Some(session) = guard.as_mut() else {
+                        return None;
+                    };
+                    // While editing, the right button takes back the last shape.
+                    if let Some(ed) = session.editor.as_mut() {
+                        ed.undo();
+                        undone = true;
+                        return None;
+                    }
+                    session
+                        .monitors
+                        .iter()
+                        .find(|m| m.rect.contains(x, y))
                         .map(|m| m.rect)
                 });
-                finish(rect);
+                if undone {
+                    invalidate_all();
+                } else {
+                    finish(rect);
+                }
                 LRESULT(0)
             }
-            WM_KEYDOWN if wparam.0 == 0x1B => {
-                finish(None);
+            WM_KEYDOWN => {
+                match wparam.0 as u32 {
+                    0x1B => {
+                        // Escape leaves the editor without a shot.
+                        finish(None);
+                    }
+                    0x0D => confirm_edit(),
+                    49..=51 => {
+                        let tool = match wparam.0 as u32 {
+                            49 => editor::Tool::Pen,
+                            50 => editor::Tool::Arrow,
+                            _ => editor::Tool::Rect,
+                        };
+                        SESSION.with(|cell| {
+                            if let Some(ed) = cell
+                                .borrow_mut()
+                                .as_mut()
+                                .and_then(|s| s.editor.as_mut())
+                            {
+                                ed.tool = tool;
+                            }
+                        });
+                        invalidate_all();
+                    }
+                    _ => {}
+                }
                 LRESULT(0)
             }
             WM_SETCURSOR => {
-                let _ = SetCursor(Some(LoadCursorW(None, IDC_CROSS).unwrap_or_default()));
+                // A hand over the toolbar, a crosshair over the image.
+                let hand = SESSION.with(|cell| {
+                    let guard = cell.borrow();
+                    let Some(session) = guard.as_ref() else {
+                        return false;
+                    };
+                    let Some(ed) = session.editor.as_ref() else {
+                        return false;
+                    };
+                    let monitor = editor::monitor_for(
+                        &session.monitors,
+                        ed.origin.0 + ed.size.0 / 2,
+                        ed.origin.1 + ed.size.1 / 2,
+                    );
+                    let layout = editor::layout(ed.rect(), ed.scale, monitor);
+                    editor::hit_test(&layout, session.cursor.0, session.cursor.1).is_some()
+                });
+                let which = if hand { IDC_HAND } else { IDC_CROSS };
+                let _ = SetCursor(Some(LoadCursorW(None, which).unwrap_or_default()));
                 LRESULT(1)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -403,6 +538,14 @@ fn paint(hwnd: HWND, ps_dc: HDC) {
 
         // Frozen, darkened desktop.
         gdi::blit(dc, &win.dim, full, 0, 0, w, h);
+
+        // Once an area is chosen, the canvas replaces the live cut-out and the
+        // toolbar takes over from the hint bar.
+        if let Some(ed) = session.editor.as_ref() {
+            paint_editor(session, win, dc, ed);
+            gdi::blit(ps_dc, &win.back, full, 0, 0, w, h);
+            return;
+        }
 
         // The bright cut-out plus its frame.
         let local = |r: &RectI| RectI {
@@ -497,6 +640,85 @@ fn paint(hwnd: HWND, ps_dc: HDC) {
         // One blit to the window: no partial frames, no flicker.
         gdi::blit(ps_dc, &win.back, full, 0, 0, w, h);
     });
+}
+
+/// Paint the annotation canvas, the shape being drawn, and the toolbar.
+fn paint_editor(session: &Session, win: &OverlayWin, dc: HDC, ed: &editor::Editor) {
+    let (w, h) = win.size;
+    let x = ed.origin.0 - win.origin.0;
+    let y = ed.origin.1 - win.origin.1;
+    let (cw, ch) = ed.size;
+
+    // The area itself, with everything baked into it so far.
+    gdi::blit(
+        dc,
+        &ed.canvas,
+        RECT {
+            left: 0,
+            top: 0,
+            right: cw,
+            bottom: ch,
+        },
+        x,
+        y,
+        cw,
+        ch,
+    );
+
+    // Edges, so the area stays readable against the dimmed desktop.
+    gdi::fill(dc, RECT { left: x, top: y, right: x + cw, bottom: y + 1 }, ACCENT);
+    gdi::fill(dc, RECT { left: x, top: y + ch - 1, right: x + cw, bottom: y + ch }, ACCENT);
+    gdi::fill(dc, RECT { left: x, top: y, right: x + 1, bottom: y + ch }, ACCENT);
+    gdi::fill(dc, RECT { left: x + cw - 1, top: y, right: x + cw, bottom: y + ch }, ACCENT);
+
+    // The shape under the pointer, drawn but not yet baked in.
+    if let Some(shape) = ed.current.as_ref() {
+        let shifted = editor::Shape {
+            tool: shape.tool,
+            color: shape.color,
+            points: shape.points.iter().map(|(px, py)| (px + x, py + y)).collect(),
+        };
+        editor::draw_shape(&win.back, &shifted, ed.stroke_width());
+    }
+
+    // The toolbar is drawn once, on whichever monitor holds it.
+    let monitor = editor::monitor_for(
+        &session.monitors,
+        ed.origin.0 + cw / 2,
+        ed.origin.1 + ch / 2,
+    );
+    let layout = editor::layout(ed.rect(), ed.scale, monitor);
+    let in_window = layout.bar.left >= win.origin.0
+        && layout.bar.top >= win.origin.1
+        && layout.bar.right <= win.origin.0 + w
+        && layout.bar.bottom <= win.origin.1 + h;
+    if in_window {
+        let shifted = editor::Layout {
+            bar: shift_rect(layout.bar, -win.origin.0, -win.origin.1),
+            tools: layout.tools.map(|(tool, r)| (tool, shift_rect(r, -win.origin.0, -win.origin.1))),
+            colors: layout
+                .colors
+                .map(|r| shift_rect(r, -win.origin.0, -win.origin.1)),
+            confirm: shift_rect(layout.confirm, -win.origin.0, -win.origin.1),
+        };
+        editor::draw_toolbar(
+            &win.back,
+            dc,
+            &shifted,
+            ed.tool,
+            ed.color,
+            &session.hint_icon,
+        );
+    }
+}
+
+fn shift_rect(rect: RECT, dx: i32, dy: i32) -> RECT {
+    RECT {
+        left: rect.left + dx,
+        top: rect.top + dy,
+        right: rect.right + dx,
+        bottom: rect.bottom + dy,
+    }
 }
 
 /// The hint bar: short icon + label pairs, one per action, with the key you
