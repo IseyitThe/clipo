@@ -116,6 +116,10 @@ pub struct Panel {
     logo_dark: bool,
     hover: Option<Hit>,
     drag: Option<Hit>,
+    /// Where the press that started a drag landed, and whether it has moved far
+    /// enough to count as a drag rather than a click.
+    drag_origin: (f32, f32),
+    drag_moved: bool,
     /// The page being left, kept as a framebuffer copy so it can slide away
     /// while the new page fades up underneath. Freed when the transition ends.
     page_snapshot: Option<Vec<u8>>,
@@ -333,6 +337,8 @@ impl Panel {
             logo_dark: false,
             hover: None,
             drag: None,
+            drag_origin: (0.0, 0.0),
+            drag_moved: false,
             page_snapshot: None,
             page_t: 1.0,
             page_dir: 1.0,
@@ -465,6 +471,21 @@ impl Panel {
     }
 
     /// Mutate panel-local state only, and say what the caller should run next.
+    /// Follow the pointer along a switch: the knob side follows the pointer as
+    /// soon as it crosses the middle. The value is written live, so the knob
+    /// moves with the pointer, but nothing is saved until the release.
+    fn set_switch_at(&mut self, hit: Hit, x: f32) -> bool {
+        let Some(center) = self
+            .hits
+            .iter()
+            .find(|(h, _)| *h == hit)
+            .map(|(_, r)| r.left + r.width() / 2.0)
+        else {
+            return false;
+        };
+        set_switch_live(hit, x >= center)
+    }
+
     /// Follow the pointer along a slider. The settings file is left alone here;
     /// only the release saves it.
     fn set_slider_at(&mut self, hit: Hit, x: f32) -> bool {
@@ -529,6 +550,57 @@ fn update(f: impl FnOnce(&mut Settings)) {
         f(&mut s.settings);
         storage::save_settings(&s.settings);
     });
+}
+
+/// The toggles a press can drag. Order matches nothing in particular; this is
+/// just the set of `Hit` values that stand for a switch.
+fn is_switch(hit: Hit) -> bool {
+    matches!(
+        hit,
+        Hit::ToggleCopy
+            | Hit::ToggleSave
+            | Hit::ToggleCursor
+            | Hit::ToggleSound
+            | Hit::ToggleToast
+            | Hit::ToggleAutostart
+    )
+}
+
+/// Write a switch value in memory only, so dragging does not hit the disk on
+/// every pixel. Autostart is the exception: its switch reflects the registry,
+/// so the registry has to move with it.
+fn set_switch_live(hit: Hit, on: bool) -> bool {
+    let changed = state::with(|s| {
+        let slot = match hit {
+            Hit::ToggleCopy => &mut s.settings.copy_to_clipboard,
+            Hit::ToggleSave => &mut s.settings.save_to_file,
+            Hit::ToggleCursor => &mut s.settings.include_cursor,
+            Hit::ToggleSound => &mut s.settings.play_sound,
+            Hit::ToggleToast => &mut s.settings.show_toast,
+            Hit::ToggleAutostart => &mut s.settings.start_with_windows,
+            _ => return false,
+        };
+        if *slot == on {
+            false
+        } else {
+            *slot = on;
+            true
+        }
+    });
+    if changed && hit == Hit::ToggleAutostart {
+        autostart::set(on);
+    }
+    changed
+}
+
+/// Persist whatever a drag left behind, including the side effects a click
+/// would have run.
+fn commit_switch(hit: Hit) {
+    if hit == Hit::ToggleAutostart {
+        let on = state::with(|s| s.settings.start_with_windows);
+        autostart::set(on);
+    }
+    storage::save_settings(&state::with(|s| s.settings.clone()));
 }
 
 fn reload_hotkeys() {
@@ -1477,6 +1549,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         Some(hit @ (Hit::SoundVolume | Hit::JpegQuality)) => {
                             panel.set_slider_at(hit, pos.0)
                         }
+                        Some(hit) if is_switch(hit) => {
+                            if !panel.drag_moved {
+                                let (ox, oy) = panel.drag_origin;
+                                panel.drag_moved = (pos.0 - ox).abs() + (pos.1 - oy).abs() > 3.0;
+                            }
+                            panel.drag_moved && panel.set_switch_at(hit, pos.0)
+                        }
                         _ => false,
                     }
                 });
@@ -1504,13 +1583,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_SETCURSOR => {
-                let hand = PANEL.with(|cell| {
-                    cell.borrow()
-                        .as_ref()
-                        .map(|panel| panel.hover.is_some())
-                        .unwrap_or(false)
+                let (hand, sliding) = PANEL.with(|cell| {
+                    let panel = cell.borrow();
+                    match panel.as_ref() {
+                        Some(panel) => (panel.hover.is_some(), panel.drag.is_some_and(is_switch)),
+                        None => (false, false),
+                    }
                 });
-                let which = if hand { IDC_HAND } else { IDC_ARROW };
+                // A switch being dragged says which way it slides.
+                let which = if sliding {
+                    IDC_SIZEWE
+                } else if hand {
+                    IDC_HAND
+                } else {
+                    IDC_ARROW
+                };
                 if let Ok(cursor) = LoadCursorW(None, which) {
                     let _ = SetCursor(Some(cursor));
                 }
@@ -1522,10 +1609,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let mut guard = cell.borrow_mut();
                     let Some(panel) = guard.as_mut() else { return false };
                     panel.drag = None;
+                    panel.drag_moved = false;
                     match panel.hit_at(pos.0, pos.1) {
                         Some(hit @ (Hit::SoundVolume | Hit::JpegQuality)) => {
                             panel.drag = Some(hit);
                             panel.set_slider_at(hit, pos.0)
+                        }
+                        Some(hit) if is_switch(hit) => {
+                            // The press only starts a drag; whether it becomes a
+                            // click or a slide is decided on release.
+                            panel.drag = Some(hit);
+                            panel.drag_origin = pos;
+                            false
                         }
                         _ => false,
                     }
@@ -1538,14 +1633,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             WM_LBUTTONUP => {
                 let pos = client_point(lparam);
-                let was_dragging = PANEL.with(|cell| {
+                let released = PANEL.with(|cell| {
                     let mut guard = cell.borrow_mut();
-                    guard.as_mut().and_then(|p| p.drag.take())
+                    let panel = guard.as_mut()?;
+                    let hit = panel.drag.take()?;
+                    Some((hit, std::mem::replace(&mut panel.drag_moved, false)))
                 });
-                if let Some(hit) = was_dragging {
-                    // Dragging only changes the value; the release is what
-                    // writes it to disk (and previews the click).
-                    action(hit);
+                if let Some((hit, moved)) = released {
+                    // A drag has already chosen the value; a click toggles it.
+                    if is_switch(hit) {
+                        if moved {
+                            commit_switch(hit);
+                        } else {
+                            action(hit);
+                        }
+                    } else {
+                        // Sliders only change the value while dragging; the
+                        // release writes it and previews the sound.
+                        action(hit);
+                    }
+                    invalidate();
                     return LRESULT(0);
                 }
                 let pending = PANEL.with(|cell| {
