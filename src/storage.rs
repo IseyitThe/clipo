@@ -110,7 +110,7 @@ impl Default for Settings {
             include_cursor: true,
 
             play_sound: true,
-            sound_volume: 70,
+            sound_volume: 25,
             show_toast: true,
             start_with_windows: false,
             close_panel_on_focus_loss: true,

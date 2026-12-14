@@ -35,6 +35,8 @@
   "settings.title": "Ayarlar",
   "settings.section.general": "Genel",
   "settings.section.capture": "Yakalama",
+  "settings.section.output": "Çıktı",
+  "settings.section.feedback": "Geri bildirim",
   "settings.section.hotkeys": "Kısayollar",
   "settings.section.about": "Hakkında",
   "settings.language": "Dil",

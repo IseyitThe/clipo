@@ -749,7 +749,7 @@ fn draw_settings(
     listening: Option<Bind>,
     height: f32,
 ) -> f32 {
-        ui.glyph_button(
+    ui.glyph_button(
         Hit::Home,
         "g.back",
         root.at(14.0, 14.0, 28.0, 28.0),
@@ -769,17 +769,20 @@ fn draw_settings(
     let settings = state::with(|s| s.settings.clone());
     let mut y = content.top - scroll;
 
+    // -- general ------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.general"));
+    let mut col = card(ui, content, y, &[54.0, 54.0, 54.0]);
+    let mut ry = col.top;
 
-    let row = Rect::new(content.left, y, content.width(), 54.0);
-    setting_row(ui, row, &i18n::t("settings.language"), None);
+    let row = Rect::new(col.left, ry, col.width(), 54.0);
+    setting_row(ui, row, &i18n::t("settings.language"), None, true);
     let seg = Rect::new(row.right - 96.0, row.top + 13.0, 96.0, 28.0);
     let selected = if settings.language == "tr" { 1 } else { 0 };
     ui.segmented(&[Hit::LangEn, Hit::LangTr], seg, &["EN", "TR"], selected);
-    y += 54.0;
+    ry += 54.0;
 
-    let row = Rect::new(content.left, y, content.width(), 54.0);
-    setting_row(ui, row, &i18n::t("settings.theme"), None);
+    let row = Rect::new(col.left, ry, col.width(), 54.0);
+    setting_row(ui, row, &i18n::t("settings.theme"), None, true);
     let seg = Rect::new(row.right - 186.0, row.top + 13.0, 186.0, 28.0);
     let selected = match settings.theme {
         ThemeMode::System => 0,
@@ -795,14 +798,15 @@ fn draw_settings(
         &[sys.as_str(), dark.as_str(), light.as_str()],
         selected,
     );
-    y += 54.0;
+    ry += 54.0;
 
-    let row = Rect::new(content.left, y, content.width(), 54.0);
+    let row = Rect::new(col.left, ry, col.width(), 54.0);
     setting_row(
         ui,
         row,
         &i18n::t("settings.start_with_windows"),
         Some(&i18n::t("settings.start_with_windows.hint")),
+        false,
     );
     ui.toggle(
         Hit::ToggleAutostart,
@@ -811,9 +815,26 @@ fn draw_settings(
         Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
         autostart::is_enabled(),
     );
-    y += 54.0;
+    y = col.bottom + 18.0;
 
+    // -- capture ------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.capture"));
+    col = card(ui, content, y, &[54.0]);
+    let row = Rect::new(col.left, col.top, col.width(), 54.0);
+    setting_row(ui, row, &i18n::t("settings.include_cursor"), None, false);
+    ui.toggle(
+        Hit::ToggleCursor,
+        "h.cursor",
+        "v.cursor",
+        Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
+        settings.include_cursor,
+    );
+    y = col.bottom + 18.0;
+
+    // -- output -------------------------------------------------------------
+    y = section(ui, content, y, &i18n::t("settings.section.output"));
+    col = card(ui, content, y, &[54.0, 54.0, 62.0, 80.0]);
+    let mut ry = col.top;
 
     let toggles = [
         (
@@ -832,24 +853,16 @@ fn draw_settings(
             "h.save",
             "v.save",
         ),
-        (
-            Hit::ToggleCursor,
-            "settings.include_cursor",
-            "",
-            settings.include_cursor,
-            "h.cursor",
-            "v.cursor",
-        ),
     ];
 
     for (hit, label, hint, value, hover_key, value_key) in toggles {
-        let row = Rect::new(content.left, y, content.width(), 54.0);
+        let row = Rect::new(col.left, ry, col.width(), 54.0);
         let hint = if hint.is_empty() {
             None
         } else {
             Some(i18n::t(hint))
         };
-        setting_row(ui, row, &i18n::t(label), hint.as_deref());
+        setting_row(ui, row, &i18n::t(label), hint.as_deref(), true);
         ui.toggle(
             hit,
             hover_key,
@@ -857,58 +870,12 @@ fn draw_settings(
             Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
             value,
         );
-        y += 54.0;
+        ry += 54.0;
     }
 
-    // Sound: the toggle, then the volume slider it controls.
-    let row = Rect::new(content.left, y, content.width(), 54.0);
-    setting_row(ui, row, &i18n::t("settings.play_sound"), None);
-    ui.toggle(
-        Hit::ToggleSound,
-        "h.sound",
-        "v.sound",
-        Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
-        settings.play_sound,
-    );
-    y += 54.0;
-
-    let row = Rect::new(content.left, y, content.width(), 44.0);
-    ui.text(
-        &i18n::t("settings.sound_volume"),
-        Font::new(TEXT_FAMILY, 11.0),
-        row.at(16.0, 14.0, 90.0, 16.0),
-        ui.p.text_muted,
-    );
-    let value = settings.sound_volume;
-    ui.slider(
-        Hit::SoundVolume,
-        "h.volume",
-        Rect::new(row.left + 96.0, row.top + 8.0, row.width() - 152.0, 28.0),
-        value,
-    );
-    let percent = format!("{value}%");
-    ui.text(
-        &percent,
-        Font::new(TEXT_FAMILY, 11.0),
-        row.at(row.width() - 46.0, 14.0, 42.0, 16.0),
-        ui.p.text_faint,
-    );
-    y += 44.0;
-
-    let row = Rect::new(content.left, y, content.width(), 54.0);
-    setting_row(ui, row, &i18n::t("settings.show_toast"), None);
-    ui.toggle(
-        Hit::ToggleToast,
-        "h.toast",
-        "v.toast",
-        Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
-        settings.show_toast,
-    );
-    y += 54.0;
-
-    let row = Rect::new(content.left, y, content.width(), 62.0);
+    let row = Rect::new(col.left, ry, col.width(), 62.0);
     let folder = settings.output_dir().to_string_lossy().to_string();
-    setting_row(ui, row, &i18n::t("settings.save_dir"), Some(&folder));
+    setting_row(ui, row, &i18n::t("settings.save_dir"), Some(&folder), true);
     ui.button(
         Hit::PickFolder,
         "b.folder",
@@ -916,33 +883,95 @@ fn draw_settings(
         &i18n::t("settings.browse"),
         false,
     );
-    y += 62.0;
+    ry += 62.0;
 
-    let row = Rect::new(content.left, y, content.width(), 80.0);
+    let row = Rect::new(col.left, ry, col.width(), 80.0);
     setting_row(
         ui,
         row,
         &i18n::t("settings.filename"),
         Some(&i18n::t("settings.filename.hint")),
+        false,
     );
     let chips = [
         (Hit::PatternShort, "clipo_{date}_{time}"),
         (Hit::PatternLong, "clipo_{date}"),
         (Hit::PatternPlain, "{date}_{time}"),
     ];
-    let mut x = content.left;
+    let mut x = col.left + 4.0;
     for (hit, pattern) in chips {
-        let w = 14.0 + pattern.chars().count() as f32 * 6.2;
+        let w = 14.0 + pattern.chars().count() as f32 * 5.9;
         let chip = Rect::new(x, row.top + 48.0, w, 24.0);
         ui.interact(hit, "chip.pattern", chip);
         ui.chip(chip, pattern, settings.filename_pattern == pattern);
         x += w + 6.0;
     }
-    y += 80.0;
+    y = col.bottom + 18.0;
 
+    // -- feedback -----------------------------------------------------------
+    y = section(ui, content, y, &i18n::t("settings.section.feedback"));
+    let feedback_rows: &[f32] = if settings.play_sound {
+        &[54.0, 44.0, 54.0]
+    } else {
+        &[54.0, 54.0]
+    };
+    col = card(ui, content, y, feedback_rows);
+    let mut ry = col.top;
+
+    let row = Rect::new(col.left, ry, col.width(), 54.0);
+    setting_row(ui, row, &i18n::t("settings.play_sound"), None, true);
+    ui.toggle(
+        Hit::ToggleSound,
+        "h.sound",
+        "v.sound",
+        Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
+        settings.play_sound,
+    );
+    ry += 54.0;
+
+    // The slider only means something while the click is on.
+    if settings.play_sound {
+        let row = Rect::new(col.left, ry, col.width(), 44.0);
+        ui.text(
+            &i18n::t("settings.sound_volume"),
+            Font::new(TEXT_FAMILY, 11.0),
+            row.at(16.0, 14.0, 90.0, 16.0),
+            ui.p.text_muted,
+        );
+        let value = settings.sound_volume;
+        ui.slider(
+            Hit::SoundVolume,
+            "h.volume",
+            Rect::new(row.left + 96.0, row.top + 8.0, row.width() - 152.0, 28.0),
+            value,
+        );
+        let percent = format!("{value}%");
+        ui.text(
+            &percent,
+            Font::new(TEXT_FAMILY, 11.0),
+            row.at(row.width() - 46.0, 14.0, 42.0, 16.0),
+            ui.p.text_faint,
+        );
+        ry += 44.0;
+    }
+
+    let row = Rect::new(col.left, ry, col.width(), 54.0);
+    setting_row(ui, row, &i18n::t("settings.show_toast"), None, false);
+    ui.toggle(
+        Hit::ToggleToast,
+        "h.toast",
+        "v.toast",
+        Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
+        settings.show_toast,
+    );
+    y = col.bottom + 18.0;
+
+    // -- shortcuts ----------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.hotkeys"));
+    col = card(ui, content, y, &[50.0, 50.0, 50.0, 50.0, 46.0]);
+    let mut ry = col.top;
 
-    let rows = [
+    let binds = [
         (
             Hit::BindArea,
             "settings.hotkeys.capture_area",
@@ -973,9 +1002,9 @@ fn draw_settings(
         ),
     ];
 
-    for (hit, label, value, bind, key) in rows {
-        let row = Rect::new(content.left, y, content.width(), 50.0);
-        setting_row(ui, row, &i18n::t(label), None);
+    for (hit, label, value, bind, key) in binds {
+        let row = Rect::new(col.left, ry, col.width(), 50.0);
+        setting_row(ui, row, &i18n::t(label), None, true);
         let active = listening == Some(bind);
         let text = if active {
             i18n::t("settings.hotkeys.press")
@@ -988,18 +1017,19 @@ fn draw_settings(
         let chip = Rect::new(row.right - w, row.top + 13.0, w, 26.0);
         ui.interact(hit, key, chip);
         ui.chip(chip, &text, active);
-        y += 50.0;
+        ry += 50.0;
     }
 
     ui.button(
         Hit::ResetHotkeys,
         "b.reset",
-        Rect::new(content.left, y + 8.0, 150.0, 30.0),
+        Rect::new(col.left + 8.0, ry + 6.0, 150.0, 30.0),
         &i18n::t("settings.hotkeys.reset"),
         false,
     );
-    y += 52.0;
+    y = col.bottom + 18.0;
 
+    // -- about --------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.about"));
     ui.text(
         &format!(
@@ -1027,15 +1057,29 @@ fn draw_settings(
     y + scroll - content.top
 }
 
+/// A section heading, with the gap that keeps it visually attached to its card.
 fn section(ui: &mut Ui<'_, Hit>, content: Rect, y: f32, label: &str) -> f32 {
     ui.section_label(
-        Rect::new(content.left + 4.0, y + 10.0, content.width(), 16.0),
+        Rect::new(content.left + 4.0, y + 8.0, content.width(), 16.0),
         label,
     );
-    y + 34.0
+    y + 30.0
 }
 
-fn setting_row(ui: &mut Ui<'_, Hit>, row: Rect, label: &str, hint: Option<&str>) {
+/// Draw a card tall enough for `rows` and return the padded column inside it.
+fn card(ui: &mut Ui<'_, Hit>, content: Rect, y: f32, rows: &[f32]) -> Rect {
+    let height = rows.iter().sum::<f32>() + 8.0;
+    let outer = Rect::new(content.left, y, content.width(), height);
+    ui.card(outer, 16.0);
+    Rect::new(
+        outer.left + 12.0,
+        outer.top + 4.0,
+        outer.width() - 24.0,
+        outer.height() - 8.0,
+    )
+}
+
+fn setting_row(ui: &mut Ui<'_, Hit>, row: Rect, label: &str, hint: Option<&str>, divider: bool) {
     let label_y = if hint.is_some() { 10.0 } else { 18.0 };
     ui.text(
         label,
@@ -1055,7 +1099,9 @@ fn setting_row(ui: &mut Ui<'_, Hit>, row: Rect, label: &str, hint: Option<&str>)
             ui.p.text_faint,
         );
     }
-    ui.divider(row.left, row.top + row.height() - 1.0, row.width());
+    if divider {
+        ui.divider(row.left + 4.0, row.top + row.height() - 1.0, row.width() - 8.0);
+    }
 }
 
 fn hotkey_label(which: &str) -> String {

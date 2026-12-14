@@ -35,6 +35,8 @@
   "settings.title": "Settings",
   "settings.section.general": "General",
   "settings.section.capture": "Capture",
+  "settings.section.output": "Output",
+  "settings.section.feedback": "Feedback",
   "settings.section.hotkeys": "Hotkeys",
   "settings.section.about": "About",
   "settings.language": "Language",
