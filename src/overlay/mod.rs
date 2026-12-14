@@ -484,8 +484,13 @@ fn paint(hwnd: HWND, ps_dc: HDC) {
             }
         }
 
-        // Instructions, once, on the monitor under the pointer.
-        if session.windows.get(session.hint_monitor).map(|w| w.hwnd) == Some(hwnd) {
+        // Instructions, once, on the monitor under the pointer. They step out of
+        // the way the moment a drag starts: by then the user is looking at what
+        // they are cropping, and the size pill takes over the job of telling
+        // them what they have.
+        if session.anchor.is_none()
+            && session.windows.get(session.hint_monitor).map(|w| w.hwnd) == Some(hwnd)
+        {
             draw_hints(session, win, dc, w);
         }
 
