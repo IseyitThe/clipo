@@ -36,6 +36,8 @@ pub fn glyph(name: &str) -> Option<char> {
     "clock" => 0xE087,
     "search" => 0xE151,
     "power" => 0xE140,
+    "mouse-pointer-2" => 0xE1C3,
+    "app-window" => 0xE426,
         _ => return None,
     };
     char::from_u32(cp)
@@ -69,4 +71,6 @@ pub const NAMES: &[&str] = &[
     "clock",
     "search",
     "power",
+    "mouse-pointer-2",
+    "app-window",
 ];

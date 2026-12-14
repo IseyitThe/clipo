@@ -1,6 +1,6 @@
 //! Small GDI surface: a DIB section we can blit and draw text into.
 
-use windows::Win32::Foundation::{COLORREF, RECT};
+use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::*;
 
 use crate::capture::Frame;
@@ -262,6 +262,11 @@ pub struct Text {
 
 impl Text {
     pub fn new(size_px: i32, bold: bool) -> Option<Self> {
+        Self::with_family(size_px, bold, "Segoe UI Variable Text")
+    }
+
+    /// The icon font is registered for the process, so GDI can use it by name.
+    pub fn with_family(size_px: i32, bold: bool, family: &str) -> Option<Self> {
         unsafe {
             let mut lf = LOGFONTW::default();
             lf.lfHeight = -size_px;
@@ -269,7 +274,7 @@ impl Text {
             lf.lfCharSet = DEFAULT_CHARSET;
             lf.lfQuality = CLEARTYPE_QUALITY;
             lf.lfPitchAndFamily = (DEFAULT_PITCH.0 | VARIABLE_PITCH.0) as u8;
-            let name: Vec<u16> = "Segoe UI Variable Text".encode_utf16().take(31).collect();
+            let name: Vec<u16> = family.encode_utf16().take(31).collect();
             lf.lfFaceName[..name.len()].copy_from_slice(&name);
 
             let font = CreateFontIndirectW(&lf);
@@ -277,6 +282,19 @@ impl Text {
                 return None;
             }
             Some(Self { font })
+        }
+    }
+
+    /// Width and height of `text` in pixels, so callers can lay out a row
+    /// instead of guessing from the character count.
+    pub fn measure(&self, dc: HDC, text: &str) -> (i32, i32) {
+        unsafe {
+            let old = SelectObject(dc, self.font.into());
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let mut size = SIZE::default();
+            let _ = GetTextExtentPoint32W(dc, &wide, &mut size);
+            let _ = SelectObject(dc, old);
+            (size.cx, size.cy)
         }
     }
 

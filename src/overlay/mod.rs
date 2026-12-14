@@ -49,7 +49,11 @@ struct Session {
     /// Top-level window rectangles, sampled before the overlays appeared.
     window_rects: Vec<RectI>,
     hint_monitor: usize,
+    /// Monitor scale for the hint bar.
+    hint_scale: f32,
     hint_font: gdi::Text,
+    hint_key: gdi::Text,
+    hint_icon: gdi::Text,
     pill_font: gdi::Text,
 }
 
@@ -123,6 +127,12 @@ pub fn select_area() -> Option<Frame> {
         .iter()
         .position(|m| m.rect.contains(cx, cy))
         .unwrap_or(0);
+    // The hint bar follows the monitor scale, so it stays readable at 125%.
+    let hint_scale = monitors
+        .get(hint_monitor)
+        .map(|m| (m.dpi as f32 / 96.0).clamp(1.0, 3.0))
+        .unwrap_or(1.0);
+    let px = |value: f32| (value * hint_scale).round() as i32;
 
     SESSION.with(|cell| {
         *cell.borrow_mut() = Some(Session {
@@ -136,8 +146,11 @@ pub fn select_area() -> Option<Frame> {
             result: None,
             window_rects,
             hint_monitor,
-            hint_font: gdi::Text::new(14, false).unwrap(),
-            pill_font: gdi::Text::new(13, true).unwrap(),
+            hint_scale,
+            hint_font: gdi::Text::new(px(13.0), false).unwrap(),
+            hint_key: gdi::Text::new(px(12.0), true).unwrap(),
+            hint_icon: gdi::Text::with_family(px(16.0), false, crate::icons::FAMILY).unwrap(),
+            pill_font: gdi::Text::new(px(13.0), true).unwrap(),
         });
     });
 
@@ -473,21 +486,161 @@ fn paint(hwnd: HWND, ps_dc: HDC) {
 
         // Instructions, once, on the monitor under the pointer.
         if session.windows.get(session.hint_monitor).map(|w| w.hwnd) == Some(hwnd) {
-            let hint = i18n::t("overlay.hint");
-            let width = (hint.chars().count() as i32 * 7).max(240) + 40;
-            let bar = RECT {
-                left: (w - width) / 2,
-                top: 28,
-                right: (w + width) / 2,
-                bottom: 28 + 42,
-            };
-            win.back.fill_round_aa(bar, HINT_BG, 12.0);
-            session.hint_font.draw(dc, &hint, bar, TEXT, true);
+            draw_hints(session, win, dc, w);
         }
 
         // One blit to the window: no partial frames, no flicker.
         gdi::blit(ps_dc, &win.back, full, 0, 0, w, h);
     });
+}
+
+/// The hint bar: short icon + label pairs, one per action, with the key you
+/// would press shown as a chip. Everything is measured so the bar fits the
+/// longest translation.
+fn draw_hints(session: &Session, win: &OverlayWin, dc: HDC, width: i32) {
+    const LABEL: u32 = 0x00D1_C9C9;
+    const KEY_BG: u32 = 0x0031_2A2A;
+    const RING: u32 = 0x0038_3840;
+
+    let s = session.hint_scale;
+    let px = |v: f32| (v * s).round() as i32;
+
+    struct Item {
+        icon: Option<char>,
+        label: String,
+        key: Option<String>,
+    }
+
+    let items = [
+        Item {
+            icon: crate::icons::glyph("mouse-pointer-2"),
+            label: i18n::t("overlay.hint.drag"),
+            key: None,
+        },
+        Item {
+            icon: crate::icons::glyph("app-window"),
+            label: i18n::t("overlay.hint.window"),
+            key: None,
+        },
+        Item {
+            icon: crate::icons::glyph("monitor"),
+            label: i18n::t("overlay.hint.fullscreen"),
+            key: None,
+        },
+        Item {
+            icon: None,
+            label: i18n::t("overlay.hint.cancel"),
+            key: Some("Esc".to_string()),
+        },
+    ];
+
+    let icon_gap = px(9.0);
+    let key_gap = px(8.0);
+    let divider_gap = px(15.0);
+    let pad = px(18.0);
+    let chip_h = px(24.0);
+    let chip_pad = px(8.0);
+
+    let mut widths = Vec::with_capacity(items.len());
+    for item in &items {
+        let mut item_w = 0;
+        if let Some(icon) = item.icon {
+            let (iw, _) = session.hint_icon.measure(dc, &icon.to_string());
+            item_w += iw + icon_gap;
+        }
+        if let Some(key) = &item.key {
+            let (kw, _) = session.hint_key.measure(dc, key);
+            item_w += kw + chip_pad * 2 + key_gap;
+        }
+        let (lw, _) = session.hint_font.measure(dc, &item.label);
+        widths.push(item_w + lw);
+    }
+
+    let dividers = items.len() as i32 - 1;
+    let total = (widths.iter().sum::<i32>() + dividers * (divider_gap * 2 + 1) + pad * 2)
+        .min(width - px(24.0));
+    let bar_h = px(46.0);
+
+    let top = px(34.0);
+    let bar = RECT {
+        left: (width - total) / 2,
+        top,
+        right: (width + total) / 2,
+        bottom: top + bar_h,
+    };
+    let ring = RECT {
+        left: bar.left - 1,
+        top: bar.top - 1,
+        right: bar.right + 1,
+        bottom: bar.bottom + 1,
+    };
+    win.back.fill_round_aa(ring, RING, 14.0 * s + 1.0);
+    win.back.fill_round_aa(bar, HINT_BG, 14.0 * s);
+
+    let mid = (bar.top + bar.bottom) / 2;
+    let mut x = bar.left + pad;
+    for (index, item) in items.iter().enumerate() {
+        if let Some(icon) = item.icon {
+            let text = icon.to_string();
+            let (iw, ih) = session.hint_icon.measure(dc, &text);
+            session.hint_icon.draw(
+                dc,
+                &text,
+                RECT {
+                    left: x,
+                    top: mid - ih / 2,
+                    right: x + iw,
+                    bottom: mid + ih / 2,
+                },
+                TEXT,
+                false,
+            );
+            x += iw + icon_gap;
+        }
+
+        if let Some(key) = &item.key {
+            let (kw, _) = session.hint_key.measure(dc, key);
+            let chip = RECT {
+                left: x,
+                top: mid - chip_h / 2,
+                right: x + kw + chip_pad * 2,
+                bottom: mid + chip_h / 2,
+            };
+            win.back.fill_round_aa(chip, KEY_BG, 7.0 * s);
+            session.hint_key.draw(dc, key, chip, TEXT, true);
+            x = chip.right + key_gap;
+        }
+
+        let (lw, lh) = session.hint_font.measure(dc, &item.label);
+        session.hint_font.draw(
+            dc,
+            &item.label,
+            RECT {
+                left: x,
+                top: mid - lh / 2,
+                right: x + lw,
+                bottom: mid + lh / 2,
+            },
+            LABEL,
+            false,
+        );
+        x += lw;
+
+        if index + 1 < items.len() {
+            let divider_x = x + divider_gap;
+            gdi::fill(
+                dc,
+                RECT {
+                    left: divider_x,
+                    top: mid - px(9.0),
+                    right: divider_x + 1,
+                    bottom: mid + px(9.0),
+                },
+                0x0042_3A3A,
+            );
+            x = divider_x + 1 + divider_gap;
+        }
+    }
 }
 
 fn top_level_rects() -> Vec<RectI> {

@@ -24,7 +24,7 @@
   "panel.delete": "Listeden çıkar",
   "panel.open_folder": "Klasörü aç",
 
-  "overlay.hint": "Seçmek için sürükle  ·  Pencere için tıkla  ·  Tam ekran için sağ tık  ·  İptal için Esc",
+  "overlay.hint.drag": "Alan seçmek için sürükle", "overlay.hint.window": "Pencere için tıkla", "overlay.hint.fullscreen": "Tam ekran için sağ tık", "overlay.hint.cancel": "İptal",
   "overlay.size": "{w} × {h}",
 
   "action.copy": "Kopyala",

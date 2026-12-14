@@ -24,7 +24,7 @@
   "panel.delete": "Remove from list",
   "panel.open_folder": "Open folder",
 
-  "overlay.hint": "Drag to select  ·  Click a window  ·  Right click for full screen  ·  Esc to cancel",
+  "overlay.hint.drag": "Drag to select", "overlay.hint.window": "Click a window", "overlay.hint.fullscreen": "Right click for full screen", "overlay.hint.cancel": "Cancel",
   "overlay.size": "{w} × {h}",
 
   "action.copy": "Copy",
