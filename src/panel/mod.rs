@@ -33,6 +33,10 @@ pub const PANEL_W: f32 = 380.0;
 pub const PANEL_H: f32 = 600.0;
 /// Corner radius of the window outline, in DIPs.
 const RADIUS: f32 = 16.0;
+
+/// How far a press on a switch must travel sideways before it counts as a drag
+/// rather than a click.
+const SWITCH_DRAG: f32 = 8.0;
 /// Height of the wordmark in the header, in DIPs.
 const LOGO_HEIGHT: f32 = 21.0;
 /// The wordmark itself, baked into the binary.
@@ -471,19 +475,15 @@ impl Panel {
     }
 
     /// Mutate panel-local state only, and say what the caller should run next.
-    /// Follow the pointer along a switch: the knob side follows the pointer as
-    /// soon as it crosses the middle. The value is written live, so the knob
-    /// moves with the pointer, but nothing is saved until the release.
-    fn set_switch_at(&mut self, hit: Hit, x: f32) -> bool {
-        let Some(center) = self
-            .hits
-            .iter()
-            .find(|(h, _)| *h == hit)
-            .map(|(_, r)| r.left + r.width() / 2.0)
-        else {
-            return false;
-        };
-        set_switch_live(hit, x >= center)
+    /// Follow the pointer along a switch. The side is chosen by which way the
+    /// press has moved, not by where the pointer is, so a click that wobbles
+    /// never flips anything by accident.
+    fn drag_switch(&mut self, hit: Hit, x: f32) -> bool {
+        let dx = x - self.drag_origin.0;
+        if dx.abs() > SWITCH_DRAG {
+            self.drag_moved = true;
+        }
+        self.drag_moved && set_switch_live(hit, dx > 0.0)
     }
 
     /// Follow the pointer along a slider. The settings file is left alone here;
@@ -1542,20 +1542,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     // A release outside the window never reaches us, so drop
                     // the drag as soon as the button is seen up.
                     if !still_down {
-                        panel.drag = None;
+                        // Released outside the window: keep what the drag chose.
+                        if let Some(hit) = panel.drag.take() {
+                            let moved = std::mem::replace(&mut panel.drag_moved, false);
+                            if is_switch(hit) && moved {
+                                commit_switch(hit);
+                            }
+                        }
                         return false;
                     }
                     match panel.drag {
                         Some(hit @ (Hit::SoundVolume | Hit::JpegQuality)) => {
                             panel.set_slider_at(hit, pos.0)
                         }
-                        Some(hit) if is_switch(hit) => {
-                            if !panel.drag_moved {
-                                let (ox, oy) = panel.drag_origin;
-                                panel.drag_moved = (pos.0 - ox).abs() + (pos.1 - oy).abs() > 3.0;
-                            }
-                            panel.drag_moved && panel.set_switch_at(hit, pos.0)
-                        }
+                        Some(hit) if is_switch(hit) => panel.drag_switch(hit, pos.0),
                         _ => false,
                     }
                 });
