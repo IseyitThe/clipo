@@ -93,6 +93,8 @@ pub struct Editor {
     grab_start: (i32, i32),
     /// True while Space is held: dragging inside moves the area.
     pub space: bool,
+    /// The tick was pressed: accept on release, like a normal button.
+    pub confirm_armed: bool,
     /// Hover fade per toolbar item: 3 tools, 5 colours, confirm.
     pub hover: [f32; 9],
     pub hover_target: Option<usize>,
@@ -143,6 +145,7 @@ impl Editor {
             grab_rect: rect,
             grab_start: (0, 0),
             space: false,
+            confirm_armed: false,
             hover: [0.0; 9],
             hover_target: None,
             hover_tick: Instant::now(),

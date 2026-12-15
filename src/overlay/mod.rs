@@ -516,13 +516,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     invalidate_region(rect);
                 }
                 LRESULT(0)
-            }            WM_LBUTTONDOWN => {
+            }
+            WM_LBUTTONDOWN => {
                 let (x, y) = virtual_point(hwnd, lparam);
-                let mut confirm = false;
-                let changed = SESSION.with(|cell| {
+                let mut redraw_all = false;
+                let mut dirty: Option<RectI> = None;
+                SESSION.with(|cell| {
                     let mut guard = cell.borrow_mut();
                     let Some(session) = guard.as_mut() else {
-                        return false;
+                        return;
                     };
                     session.cursor = (x, y);
 
@@ -533,14 +535,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             ed.origin.1 + ed.size.1 / 2,
                         );
                         let layout = editor::layout(ed.rect(), ed.scale, monitor);
+                        let over_bar = editor::pointer_over(&layout, x, y);
                         match editor::hit_test(&layout, x, y) {
                             Some(editor::ToolbarHit::Tool(tool)) => ed.tool = tool,
                             Some(editor::ToolbarHit::Color(color)) => ed.color = color,
-                            Some(editor::ToolbarHit::Confirm) => confirm = true,
+                            // Accept on release: closing the overlay while the
+                            // button is still down would hand the release to
+                            // whatever is behind it.
+                            Some(editor::ToolbarHit::Confirm) => ed.confirm_armed = true,
                             None => {
                                 // Clicks on the bar's own padding do nothing
                                 // rather than start a shape under it.
-                                if !editor::pointer_over(&layout, x, y) {
+                                if !over_bar {
                                     if ed.space {
                                         // Space turns the area into a move handle.
                                         if ed.inside_or_near(x, y) {
@@ -554,17 +560,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 }
                             }
                         }
-                        return true;
+                        if over_bar {
+                            let bar = RectI::new(
+                                layout.bar.left,
+                                layout.bar.top,
+                                layout.bar.right - layout.bar.left,
+                                layout.bar.bottom - layout.bar.top,
+                            );
+                            dirty = Some(grow_rect(bar, 4));
+                        }
+                        return;
                     }
 
                     session.anchor = Some((x, y));
                     session.dragging = true;
-                    true
+                    redraw_all = true;
                 });
-                if confirm {
-                    confirm_edit();
-                } else if changed {
+                if redraw_all {
                     invalidate_all();
+                } else if let Some(rect) = dirty {
+                    invalidate_region(rect);
                 }
                 LRESULT(0)
             }
@@ -572,6 +587,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let (x, y) = virtual_point(hwnd, lparam);
                 let mut start: Option<RectI> = None;
                 let mut redraw = false;
+                let mut confirm = false;
                 SESSION.with(|cell| {
                     let mut guard = cell.borrow_mut();
                     let Some(session) = guard.as_mut() else {
@@ -580,9 +596,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     session.cursor = (x, y);
                     session.dragging = false;
 
-                    // Editing: the release ends a move or resize, or finishes
-                    // the shape being drawn.
+                    // Editing: a released tick accepts, a released handle ends
+                    // the drag, and anything else finishes the shape drawn.
                     if let Some(ed) = session.editor.as_mut() {
+                        if ed.confirm_armed {
+                            ed.confirm_armed = false;
+                            let monitor = editor::monitor_for(
+                                &session.monitors,
+                                ed.origin.0 + ed.size.0 / 2,
+                                ed.origin.1 + ed.size.1 / 2,
+                            );
+                            let layout = editor::layout(ed.rect(), ed.scale, monitor);
+                            // Only when the release is still on the tick; a
+                            // press dragged off cancels like any button.
+                            confirm = editor::item_at(&layout, x, y) == Some(8);
+                            redraw = true;
+                            return;
+                        }
                         if ed.grab.is_some() {
                             ed.end_grab();
                         } else {
@@ -604,7 +634,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     });
                 });
 
-                if let Some(rect) = start {
+                if confirm {
+                    confirm_edit();
+                } else if let Some(rect) = start {
                     let mut deliver: Option<RectI> = None;
                     SESSION.with(|cell| {
                         if let Some(session) = cell.borrow_mut().as_mut() {
@@ -632,8 +664,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     invalidate_all();
                 }
                 LRESULT(0)
-            }
-            WM_RBUTTONUP => {
+            }            WM_RBUTTONUP => {
                 let (x, y) = virtual_point(hwnd, lparam);
                 let mut undone = false;
                 let rect = SESSION.with(|cell| {
