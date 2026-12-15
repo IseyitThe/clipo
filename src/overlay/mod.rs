@@ -462,7 +462,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         };
                         if ed.set_hover(hover_now) {
                             arm_hover = true;
-                            dirty = Some(grow_rect(bar, 4));
+                            // A tool hover also shows a name label outside the
+                            // bar, so cover room for it on the next paint.
+                            let pad = if hover_now.is_some_and(|i| i < 5) {
+                                (58.0 * ed.scale).round() as i32
+                            } else {
+                                4
+                            };
+                            dirty = Some(grow_rect(bar, pad));
                         }
 
                         if ed.current.is_some() {
@@ -1099,6 +1106,111 @@ fn paint(hwnd: HWND, ps_dc: HDC, dirty: RECT) {
     });
 }
 
+/// A one-off hint pill inside the bottom of the crop telling the user how to
+/// move, resize, undo, save and cancel. Wraps into as many lines as it needs
+/// and gives up on crops too small to hold it.
+fn draw_editor_hint(session: &Session, win: &OverlayWin, dc: HDC, ed: &editor::Editor) {
+    const LABEL: u32 = 0x00D1_C9C9;
+    const RING: u32 = 0x0038_3840;
+    let s = ed.scale;
+    let px = |v: f32| (v * s).round() as i32;
+    let (cw, ch) = ed.size;
+    let x0 = ed.origin.0 - win.origin.0;
+    let y0 = ed.origin.1 - win.origin.1;
+    let pad_h = px(16.0);
+    let pad_v = px(10.0);
+    let max_w = cw - pad_h * 2 - px(4.0);
+    if max_w < px(80.0) {
+        return;
+    }
+    let phrases = [
+        i18n::t("editor.hint.move"),
+        i18n::t("editor.hint.resize"),
+        i18n::t("editor.hint.undo"),
+        i18n::t("editor.hint.save"),
+        i18n::t("editor.hint.cancel"),
+    ];
+    let sep = "  ·  ";
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for phrase in phrases {
+        if phrase.is_empty() {
+            continue;
+        }
+        let cand = if cur.is_empty() {
+            phrase.clone()
+        } else {
+            format!("{cur}{sep}{phrase}")
+        };
+        let (line_w, _) = session.hint_font.measure(dc, &cand);
+        if line_w <= max_w {
+            cur = cand;
+        } else {
+            if !cur.is_empty() {
+                lines.push(std::mem::take(&mut cur));
+            }
+            let (phrase_w, _) = session.hint_font.measure(dc, &phrase);
+            if phrase_w > max_w {
+                return;
+            }
+            cur = phrase;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let mut max_line = 0;
+    for line in &lines {
+        let (lw, _) = session.hint_font.measure(dc, line);
+        max_line = max_line.max(lw);
+    }
+    let (_, lh) = session.hint_font.measure(dc, &lines[0]);
+    let line_gap = px(4.0);
+    let line_h = lh + line_gap;
+    let pill_w = max_line + pad_h * 2;
+    let pill_h = lines.len() as i32 * line_h - line_gap + pad_v * 2;
+    let left = x0 + (cw - pill_w) / 2;
+    let bottom = y0 + ch - px(12.0);
+    let top = bottom - pill_h;
+    if top < y0 + px(10.0) {
+        return;
+    }
+    let pill = RECT {
+        left,
+        top,
+        right: left + pill_w,
+        bottom,
+    };
+    let ring = RECT {
+        left: left - 1,
+        top: top - 1,
+        right: left + pill_w + 1,
+        bottom: bottom + 1,
+    };
+    win.back.fill_round_aa(ring, RING, pill_h as f32 / 2.0 + 1.0);
+    win.back.fill_round_aa(pill, HINT_BG, pill_h as f32 / 2.0);
+    let mut ty = top + pad_v;
+    for line in &lines {
+        let (lw, _) = session.hint_font.measure(dc, line);
+        session.hint_font.draw(
+            dc,
+            line,
+            RECT {
+                left: x0 + (cw - lw) / 2,
+                top: ty,
+                right: x0 + (cw + lw) / 2,
+                bottom: ty + lh,
+            },
+            LABEL,
+            false,
+        );
+        ty += line_h;
+    }
+}
+
 /// Paint the annotation canvas, the shape being drawn, and the toolbar.
 fn paint_editor(
     session: &Session,
@@ -1213,6 +1325,12 @@ fn paint_editor(
         }
     }
 
+    // First-time controls hint, inside the bottom of the crop, until the
+    // first shape is drawn (remembered in settings).
+    if ed.hint_visible && ed.current.is_none() && ed.shapes.is_empty() {
+        draw_editor_hint(session, win, dc, ed);
+    }
+
     // The toolbar is drawn once, on whichever monitor holds it.
     let monitor = editor::monitor_for(
         &session.monitors,
@@ -1248,7 +1366,82 @@ fn paint_editor(
             &session.hint_icon,
         );
     }
+    // Hover label on a tool: its name and the number key that picks it.
+    if let Some(index) = ed.hover_target {
+        if let Some(tool) = editor::TOOL_ORDER.get(index) {
+            let name = match tool {
+                editor::Tool::Pen => i18n::t("editor.tool.pen"),
+                editor::Tool::Arrow => i18n::t("editor.tool.arrow"),
+                editor::Tool::Rect => i18n::t("editor.tool.rect"),
+                editor::Tool::Text => i18n::t("editor.tool.text"),
+                editor::Tool::Blur => i18n::t("editor.tool.blur"),
+            };
+            let text = format!("{} ({})", name, index + 1);
+            draw_tool_tip(session, win, dc, &shifted, index, &text);
+        }
+    }
 }
+
+/// Small label above the toolbar naming the hovered tool.
+fn draw_tool_tip(
+    session: &Session,
+    win: &OverlayWin,
+    dc: HDC,
+    layout: &editor::Layout,
+    index: usize,
+    text: &str,
+) {
+    const LABEL: u32 = 0x00F2_F2F5;
+    const RING: u32 = 0x0038_3840;
+    let s = session.hint_scale;
+    let px = |v: f32| (v * s).round() as i32;
+    let (tw, th) = session.hint_font.measure(dc, text);
+    let pad_h = px(10.0);
+    let pad_v = px(5.0);
+    let pill_w = tw + pad_h * 2;
+    let pill_h = th + pad_v * 2;
+    let gap = px(8.0);
+    let bar = layout.bar;
+    let anchor = layout
+        .tools
+        .get(index)
+        .map(|(_, r)| (r.left + r.right) / 2)
+        .unwrap_or((bar.left + bar.right) / 2);
+    let (w, h) = win.size;
+    let left = (anchor - pill_w / 2).clamp(4, (w - pill_w - 4).max(4));
+    let top = if bar.top - gap - pill_h >= 4 {
+        bar.top - gap - pill_h
+    } else {
+        (bar.bottom + gap).min(h - pill_h - 4)
+    };
+    let pill = RECT {
+        left,
+        top,
+        right: left + pill_w,
+        bottom: top + pill_h,
+    };
+    let ring = RECT {
+        left: left - 1,
+        top: top - 1,
+        right: left + pill_w + 1,
+        bottom: top + pill_h + 1,
+    };
+    win.back.fill_round_aa(ring, RING, pill_h as f32 / 2.0 + 1.0);
+    win.back.fill_round_aa(pill, HINT_BG, pill_h as f32 / 2.0);
+    session.hint_font.draw(
+        dc,
+        text,
+        RECT {
+            left: pill.left + pad_h,
+            top: pill.top + pad_v,
+            right: pill.right - pad_h,
+            bottom: pill.bottom - pad_v,
+        },
+        LABEL,
+        false,
+    );
+}
+
 
 fn shift_rect(rect: RECT, dx: i32, dy: i32) -> RECT {
     RECT {

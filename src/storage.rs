@@ -77,6 +77,10 @@ pub struct Settings {
     pub version: u32,
     pub language: String,
     pub theme: ThemeMode,
+    /// The welcome guide was seen once; only shown automatically on first run.
+    pub welcome_seen: bool,
+    /// The quick editor controls hint was shown until the first shape.
+    pub editor_hint_seen: bool,
 
     pub copy_to_clipboard: bool,
     pub save_to_file: bool,
@@ -109,6 +113,8 @@ impl Default for Settings {
             version: CONFIG_VERSION,
             language: "system".into(),
             theme: ThemeMode::System,
+            welcome_seen: false,
+            editor_hint_seen: false,
 
             copy_to_clipboard: true,
             save_to_file: true,

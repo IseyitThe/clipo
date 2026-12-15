@@ -36,6 +36,7 @@ pub fn glyph(name: &str) -> Option<char> {
     "clock" => 0xE087,
     "search" => 0xE151,
     "star" => 0xE176,
+    "circle-help" => 0xE082,
     "power" => 0xE140,
     "mouse-pointer-2" => 0xE1C3,
     "app-window" => 0xE426,

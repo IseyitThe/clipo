@@ -51,6 +51,7 @@ ICONS = [
     "clock",
     "search",
     "star",
+    "circle-help",
     "power",
     "mouse-pointer-2",
     "app-window",

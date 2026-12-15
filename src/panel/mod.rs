@@ -53,6 +53,7 @@ const TIMER_ANIM: usize = 1;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Home,
+    Welcome,
     Settings,
 }
 
@@ -70,8 +71,10 @@ enum Hit {
     CaptureFullscreen,
     Record,
     Settings,
+    Help,
     StarGithub,
     Home,
+    WelcomeDone,
     LangEn,
     LangTr,
     ThemeSystem,
@@ -233,6 +236,26 @@ pub fn open_settings() {
     PANEL.with(|cell| {
         if let Some(panel) = cell.borrow_mut().as_mut() {
             panel.page = Page::Settings;
+            panel.scroll = 0.0;
+            panel.scroll_target = 0.0;
+        }
+    });
+    show();
+}
+
+pub fn open_welcome() {
+    let missing = PANEL.with(|cell| cell.borrow().is_none());
+    if missing {
+        PANEL.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            if slot.is_none() {
+                *slot = unsafe { Panel::create().ok() };
+            }
+        });
+    }
+    PANEL.with(|cell| {
+        if let Some(panel) = cell.borrow_mut().as_mut() {
+            panel.page = Page::Welcome;
             panel.scroll = 0.0;
             panel.scroll_target = 0.0;
         }
@@ -453,6 +476,10 @@ impl Panel {
                     );
                     0.0
                 }
+                Page::Welcome => {
+                    draw_welcome(&mut ui, root, self.logo.as_ref(), self.logo_width);
+                    0.0
+                }
                 Page::Settings => draw_settings(&mut ui, root, scroll, listening, root.height()),
             }
         };
@@ -525,6 +552,22 @@ impl Panel {
                 self.scroll_target = 0.0;
                 None
             }
+            Hit::Help => {
+                if self.page != Page::Welcome {
+                    self.start_page_switch(1.0);
+                    self.page = Page::Welcome;
+                    self.scroll = 0.0;
+                    self.scroll_target = 0.0;
+                }
+                None
+            }
+            Hit::WelcomeDone => {
+                self.start_page_switch(-1.0);
+                self.page = Page::Home;
+                self.scroll = 0.0;
+                self.scroll_target = 0.0;
+                Some(Hit::WelcomeDone)
+            }
             other => Some(other),
         }
     }
@@ -590,6 +633,7 @@ fn action(hit: Hit) {
         Hit::ThemeDark => update(|s| s.theme = ThemeMode::Dark),
         Hit::ThemeLight => update(|s| s.theme = ThemeMode::Light),
         Hit::StarGithub => files::open_url(crate::update::REPO_URL),
+        Hit::WelcomeDone => update(|s| s.welcome_seen = true),
         Hit::ToggleCopy => update(|s| s.copy_to_clipboard = !s.copy_to_clipboard),
         Hit::ToggleSave => update(|s| s.save_to_file = !s.save_to_file),
         Hit::ToggleCursor => update(|s| s.include_cursor = !s.include_cursor),
@@ -767,6 +811,12 @@ fn draw_home(
 
     
     ui.glyph_button(
+        Hit::Help,
+        "g.help",
+        root.at(PANEL_W - 20.0 - 28.0 - 68.0, 14.0, 28.0, 28.0),
+        "circle-help",
+    );
+    ui.glyph_button(
         Hit::StarGithub,
         "g.star",
         root.at(PANEL_W - 20.0 - 28.0 - 34.0, 14.0, 28.0, 28.0),
@@ -881,6 +931,129 @@ fn draw_home(
         ui.p.text_faint,
     );
 
+}
+
+/// The first-run guide: four short cards and a Got it button. Opened again
+/// from the "?" button in the Home header.
+fn draw_welcome(ui: &mut Ui<'_, Hit>, root: Rect, logo: Option<&ID2D1Bitmap>, logo_width: f32) {
+    match logo {
+        Some(bitmap) => {
+            ui.r.bitmap(bitmap, root.at(20.0, 16.0, logo_width, LOGO_HEIGHT));
+        }
+        None => {
+            ui.text(
+                "clipo",
+                Font::new(DISPLAY_FAMILY, 20.0).bold(),
+                root.at(20.0, 16.0, 160.0, 26.0),
+                ui.p.text,
+            );
+        }
+    }
+    ui.text(
+        &i18n::t("welcome.title"),
+        Font::new(DISPLAY_FAMILY, 19.0).bold(),
+        root.at(20.0, 46.0, PANEL_W - 40.0, 28.0),
+        ui.p.text,
+    );
+    let subtitle = i18n::t("welcome.subtitle");
+    let sub_font = Font::new(TEXT_FAMILY, 11.0).wrapped();
+    let (_, sub_h) = ui.r.measure(&subtitle, &sub_font, PANEL_W - 40.0);
+    let sub_h = sub_h.max(16.0);
+    ui.text(&subtitle, sub_font, root.at(20.0, 76.0, PANEL_W - 40.0, sub_h), ui.p.text_muted);
+    let mut y = 76.0 + sub_h + 14.0;
+
+    let shot_hotkey = hotkey_label("capture_area");
+    let full_hotkey = hotkey_label("capture_fullscreen");
+    welcome_card(
+        ui,
+        &mut y,
+        &i18n::t("welcome.shot_title"),
+        Some(&shot_hotkey),
+        &i18n::t("welcome.shot_hint"),
+    );
+    welcome_card(
+        ui,
+        &mut y,
+        &i18n::t("welcome.full_title"),
+        Some(&full_hotkey),
+        &i18n::t("welcome.full_hint"),
+    );
+    welcome_card(
+        ui,
+        &mut y,
+        &i18n::t("welcome.edit_title"),
+        Some("1-5"),
+        &i18n::t("welcome.edit_hint"),
+    );
+    welcome_card(
+        ui,
+        &mut y,
+        &i18n::t("welcome.move_title"),
+        Some("Space"),
+        &i18n::t("welcome.move_hint"),
+    );
+    welcome_card(
+        ui,
+        &mut y,
+        &i18n::t("welcome.tray_title"),
+        None,
+        &i18n::t("welcome.tray_hint"),
+    );
+
+    let button_w = 140.0;
+    let button = Rect::new((PANEL_W - button_w) / 2.0, y + 6.0, button_w, 38.0);
+    ui.button(
+        Hit::WelcomeDone,
+        "b.welcome",
+        button,
+        &i18n::t("welcome.got_it"),
+        true,
+    );
+    let reopen = i18n::t("welcome.reopen");
+    let reopen_font = Font::new(TEXT_FAMILY, 10.0).wrapped();
+    let (_, rh) = ui.r.measure(&reopen, &reopen_font, PANEL_W - 48.0);
+    ui.text(
+        &reopen,
+        reopen_font,
+        Rect::new(24.0, button.bottom + 10.0, PANEL_W - 48.0, rh.max(14.0)),
+        ui.p.text_faint,
+    );
+}
+
+fn welcome_card(
+    ui: &mut Ui<'_, Hit>,
+    y: &mut f32,
+    title: &str,
+    chip: Option<&str>,
+    hint: &str,
+) {
+    let x = 16.0;
+    let w = PANEL_W - 32.0;
+    let hint_font = Font::new(TEXT_FAMILY, 11.0).wrapped();
+    let inner = w - 28.0;
+    let (_, hint_h) = ui.r.measure(hint, &hint_font, inner);
+    let hint_h = hint_h.max(15.0);
+    let card_h = 34.0 + hint_h + 12.0;
+    let card = Rect::new(x, *y, w, card_h);
+    ui.card(card, 14.0);
+    ui.text(
+        title,
+        Font::new(TEXT_FAMILY, 12.5).bold(),
+        Rect::new(x + 14.0, *y + 11.0, w - 140.0, 18.0),
+        ui.p.text,
+    );
+    if let Some(chip) = chip {
+        let cw = (16.0 + chip.chars().count() as f32 * 7.0).max(34.0);
+        let chip_rect = Rect::new(x + w - 14.0 - cw, *y + 9.0, cw, 22.0);
+        ui.chip(chip_rect, chip, false);
+    }
+    ui.text(
+        hint,
+        hint_font,
+        Rect::new(x + 14.0, *y + 34.0, inner, hint_h),
+        ui.p.text_muted,
+    );
+    *y += card_h + 8.0;
 }
 
 fn draw_settings(

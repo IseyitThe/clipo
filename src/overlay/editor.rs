@@ -98,6 +98,8 @@ pub struct Editor {
     pub color: u32,
     /// Blur style for new shapes, taken from Settings.
     pub blur_style: BlurStyle,
+    /// Show the controls hint inside the crop until the first shape is drawn.
+    pub hint_visible: bool,
     /// The shape being dragged, not yet baked into the canvas.
     pub current: Option<Shape>,
     pub scale: f32,
@@ -154,6 +156,7 @@ impl Editor {
             tool: Tool::Pen,
             color: DEFAULT_COLOR,
             blur_style: crate::state::with(|s| s.settings.blur_style),
+            hint_visible: !crate::state::with(|s| s.settings.editor_hint_seen),
             current: None,
             scale,
             bounds,
@@ -455,6 +458,18 @@ impl Editor {
         }
         draw_shape(&self.canvas, &self.local_shape(&shape), self.stroke_width());
         self.shapes.push(shape);
+        if self.hint_visible {
+            self.hint_visible = false;
+            let changed = crate::state::with(|s| {
+                let was = !s.settings.editor_hint_seen;
+                s.settings.editor_hint_seen = true;
+                was
+            });
+            if changed {
+                let settings = crate::state::with(|s| s.settings.clone());
+                crate::storage::save_settings(&settings);
+            }
+        }
     }
 
     /// Forget the newest shape: start again from the untouched desktop and
@@ -822,7 +837,7 @@ fn pixelate(surface: &Surface, left: i32, top: i32, right: i32, bottom: i32, blo
     }
 }
 /// Toolbar order, left to right or top to bottom.
-const TOOL_ORDER: [Tool; 5] = [Tool::Pen, Tool::Arrow, Tool::Rect, Tool::Text, Tool::Blur];
+pub const TOOL_ORDER: [Tool; 5] = [Tool::Pen, Tool::Arrow, Tool::Rect, Tool::Text, Tool::Blur];
 
 /// Where the toolbar sits and what is inside it.
 pub struct Layout {

@@ -36,6 +36,7 @@ pub fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let wants_settings = args.iter().any(|a| a == "--settings");
     let wants_panel = args.iter().any(|a| a == "--panel") || wants_settings;
+    let wants_welcome = args.iter().any(|a| a == "--welcome");
     let retry_mutex = args.iter().any(|a| a == "--retry-mutex");
     let just_updated = args.iter().any(|a| a == "--just-updated");
 
@@ -118,6 +119,7 @@ pub fn run() -> Result<()> {
         let history = storage::load_history(limit);
 
         let bindings = bindings_for(&settings);
+        let first_run = !settings.welcome_seen;
 
         state::init(hwnd, settings, history);
         // Remove saved screenshots past the retention period before the tray
@@ -149,6 +151,9 @@ pub fn run() -> Result<()> {
         }
         if wants_settings {
             Command::OpenSettings.post(hwnd);
+        }
+        if wants_welcome || (first_run && !wants_panel && !wants_settings) {
+            Command::OpenWelcome.post(hwnd);
         }
 
         if just_updated {
@@ -240,6 +245,7 @@ fn dispatch(command: Command) {
         }
         Command::TogglePanel => panel::toggle(),
         Command::OpenSettings => panel::open_settings(),
+        Command::OpenWelcome => panel::open_welcome(),
         Command::ReloadHotkeys => {}
         Command::ShowTrayMenu => {}
         Command::DisableHotkeys => {}

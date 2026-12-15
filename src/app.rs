@@ -19,6 +19,7 @@ pub enum Command {
     ShowTrayMenu = 7,
     DisableHotkeys = 8,
     EnableHotkeys = 9,
+    OpenWelcome = 10,
 }
 
 impl Command {
@@ -39,6 +40,7 @@ impl Command {
             7 => Self::ShowTrayMenu,
             8 => Self::DisableHotkeys,
             9 => Self::EnableHotkeys,
+            10 => Self::OpenWelcome,
             _ => return None,
         })
     }
