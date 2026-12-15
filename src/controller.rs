@@ -217,6 +217,7 @@ fn bindings_for(settings: &storage::Settings) -> Vec<(String, Command)> {
             Command::CaptureFullscreen,
         ),
         (settings.hotkeys.open_panel.clone(), Command::TogglePanel),
+        (settings.hotkeys.record_area.clone(), Command::RecordArea),
     ]
 }
 
@@ -246,6 +247,32 @@ fn dispatch(command: Command) {
         Command::TogglePanel => panel::toggle(),
         Command::OpenSettings => panel::open_settings(),
         Command::OpenWelcome => panel::open_welcome(),
+        Command::RecordArea => {
+            crate::toast::show(
+                crate::toast::Kind::Info,
+                &i18n::t("toast.record_soon"),
+                Some(&i18n::t("toast.record_soon_hint")),
+            );
+        }
+        Command::UpdateChanged => {
+            if let Some(notice) = crate::update::take_notice() {
+                match notice {
+                    crate::update::Notice::UpToDate => {
+                        let title = i18n::t("toast.update_uptodate")
+                            .replace("{v}", env!("CARGO_PKG_VERSION"));
+                        crate::toast::show(crate::toast::Kind::Success, &title, None);
+                    }
+                    crate::update::Notice::Failed => {
+                        crate::toast::show(
+                            crate::toast::Kind::Error,
+                            &i18n::t("toast.update_failed"),
+                            None,
+                        );
+                    }
+                }
+            }
+            panel::refresh();
+        }
         Command::ReloadHotkeys => {}
         Command::ShowTrayMenu => {}
         Command::DisableHotkeys => {}

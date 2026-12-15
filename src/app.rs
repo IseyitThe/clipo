@@ -20,6 +20,8 @@ pub enum Command {
     DisableHotkeys = 8,
     EnableHotkeys = 9,
     OpenWelcome = 10,
+    RecordArea = 11,
+    UpdateChanged = 12,
 }
 
 impl Command {
@@ -41,6 +43,8 @@ impl Command {
             8 => Self::DisableHotkeys,
             9 => Self::EnableHotkeys,
             10 => Self::OpenWelcome,
+            11 => Self::RecordArea,
+            12 => Self::UpdateChanged,
             _ => return None,
         })
     }

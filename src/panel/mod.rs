@@ -58,6 +58,12 @@ enum Page {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Confirm {
+    Settings,
+    Hotkeys,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Bind {
     Area,
     Fullscreen,
@@ -104,6 +110,10 @@ enum Hit {
     BindPanel,
     BindRecord,
     ResetHotkeys,
+    ResetSettings,
+    CheckUpdates,
+    ConfirmOk,
+    ConfirmCancel,
     HistMinus,
     HistPlus,
     ToggleAutoDelete,
@@ -144,6 +154,8 @@ pub struct Panel {
     /// not re-place the layered window for nothing.
     placed: (i32, i32, i32, i32),
     listening: Option<Bind>,
+    /// A confirmation card is open for settings or key bindings reset.
+    confirm: Option<Confirm>,
 }
 
 thread_local! {
@@ -213,6 +225,7 @@ pub fn show() {
             panel.listening = None;
             panel.last_tick = Instant::now();
             panel.anims = ui::Anims::new();
+            panel.confirm = None;
         }
     });
 
@@ -238,6 +251,7 @@ pub fn open_settings() {
             panel.page = Page::Settings;
             panel.scroll = 0.0;
             panel.scroll_target = 0.0;
+            panel.confirm = None;
         }
     });
     show();
@@ -258,6 +272,7 @@ pub fn open_welcome() {
             panel.page = Page::Welcome;
             panel.scroll = 0.0;
             panel.scroll_target = 0.0;
+            panel.confirm = None;
         }
     });
     show();
@@ -285,6 +300,7 @@ pub fn hide() {
             // copy would otherwise stay in memory until the next page change.
             panel.page_t = 1.0;
             panel.page_snapshot = None;
+            panel.confirm = None;
         }
     });
 }
@@ -379,6 +395,7 @@ impl Panel {
             base,
             placed: (i32::MIN, i32::MIN, 0, 0),
             listening: None,
+            confirm: None,
         })
     }
 
@@ -486,6 +503,17 @@ impl Panel {
         // Put the page being left back underneath, then lay the incoming page
         // on top of it at its shifted position.
         self.renderer.set_translate(0.0);
+        if let Some(confirm) = self.confirm {
+            let mut ui = Ui {
+                r: &mut self.renderer,
+                p: palette,
+                hits: &mut self.hits,
+                anims: &mut self.anims,
+                mouse,
+                clip: root,
+            };
+            draw_confirm(&mut ui, root, confirm);
+        }
         self.renderer.flush();
         if slide != 0.0 {
             let incoming = self.renderer.snapshot();
@@ -537,6 +565,10 @@ impl Panel {
     }
 
     fn activate(&mut self, hit: Hit) -> Option<Hit> {
+        // A confirmation card only answers its own two buttons.
+        if self.confirm.is_some() && !matches!(hit, Hit::ConfirmOk | Hit::ConfirmCancel) {
+            return None;
+        }
         match hit {
             Hit::Settings => {
                 self.start_page_switch(1.0);
@@ -582,6 +614,35 @@ fn update(f: impl FnOnce(&mut Settings)) {
         f(&mut s.settings);
         storage::save_settings(&s.settings);
     });
+}
+
+/// Put every preference back to its default. The onboarding flags and the
+/// capture history are kept so a reset does not replay the guide.
+fn reset_all_settings() {
+    crate::autostart::set(false);
+    let controller = state::with(|s| {
+        let welcome = s.settings.welcome_seen;
+        let hint = s.settings.editor_hint_seen;
+        let mut defaults = storage::Settings::default();
+        defaults.welcome_seen = welcome;
+        defaults.editor_hint_seen = hint;
+        s.settings = defaults;
+        storage::save_settings(&s.settings);
+        s.controller
+    });
+    i18n::init("system");
+    Command::ReloadHotkeys.post(controller);
+    PANEL.with(|c| {
+        if let Some(p) = c.borrow_mut().as_mut() {
+            p.scroll = 0.0;
+            p.scroll_target = 0.0;
+        }
+    });
+}
+
+/// Repaint the panel if it exists (used after a background update check).
+pub fn refresh() {
+    invalidate();
 }
 
 fn reload_hotkeys() {
@@ -691,8 +752,47 @@ fn action(hit: Hit) {
             Command::DisableHotkeys.post(state::with(|s| s.controller));
         }
         Hit::ResetHotkeys => {
-            update(|s| s.hotkeys = storage::HotkeyConfig::default());
-            reload_hotkeys();
+            PANEL.with(|c| {
+                if let Some(p) = c.borrow_mut().as_mut() {
+                    p.confirm = Some(Confirm::Hotkeys);
+                }
+            });
+        }
+        Hit::ResetSettings => {
+            PANEL.with(|c| {
+                if let Some(p) = c.borrow_mut().as_mut() {
+                    p.confirm = Some(Confirm::Settings);
+                }
+            });
+        }
+        Hit::CheckUpdates => {
+            let controller = state::with(|s| s.controller);
+            crate::update::check_now(controller);
+        }
+        Hit::ConfirmCancel => {
+            PANEL.with(|c| {
+                if let Some(p) = c.borrow_mut().as_mut() {
+                    p.confirm = None;
+                }
+            });
+        }
+        Hit::ConfirmOk => {
+            let confirm = PANEL.with(|c| c.borrow_mut().as_mut().and_then(|p| p.confirm.take()));
+            match confirm {
+                Some(Confirm::Settings) => reset_all_settings(),
+                Some(Confirm::Hotkeys) => {
+                    update(|s| s.hotkeys = storage::HotkeyConfig::default());
+                    reload_hotkeys();
+                }
+                None => {}
+            }
+        }
+        Hit::Record => {
+            crate::toast::show(
+                crate::toast::Kind::Info,
+                &i18n::t("toast.record_soon"),
+                Some(&i18n::t("toast.record_soon_hint")),
+            );
         }
         Hit::HistMinus => {
             update(|s| s.history_limit = s.history_limit.saturating_sub(10).max(10));
@@ -931,6 +1031,78 @@ fn draw_home(
         ui.p.text_faint,
     );
 
+}
+
+/// Confirmation modal over the whole panel: dim background, a rounded card
+/// with a title and body, and Cancel / Reset buttons.
+fn draw_confirm(ui: &mut Ui<'_, Hit>, root: Rect, confirm: Confirm) {
+    ui.r
+        .fill_round(root, RADIUS, crate::theme::Rgba::rgb(0x000000).alpha(0.55));
+    let (title_key, body_key) = match confirm {
+        Confirm::Settings => (
+            "confirm.reset_settings.title",
+            "confirm.reset_settings.body",
+        ),
+        Confirm::Hotkeys => ("confirm.reset_hotkeys.title", "confirm.reset_hotkeys.body"),
+    };
+    let title = i18n::t(title_key);
+    let body = i18n::t(body_key);
+    let w = 308.0;
+    let x = (PANEL_W - w) / 2.0;
+    let body_font = Font::new(TEXT_FAMILY, 11.0).wrapped();
+    let (_, body_h) = ui.r.measure(&body, &body_font, w - 40.0);
+    let body_h = body_h.max(15.0);
+    let card_h = 18.0 + 22.0 + 8.0 + body_h + 18.0 + 34.0 + 20.0;
+    let top = ((root.height() - card_h) / 2.0).max(20.0);
+    let card = Rect::new(x, top, w, card_h);
+    ui.card(card, 18.0);
+    ui.text(
+        &title,
+        Font::new(TEXT_FAMILY, 14.0).bold(),
+        Rect::new(x + 20.0, top + 18.0, w - 40.0, 20.0),
+        ui.p.text,
+    );
+    ui.text(
+        &body,
+        body_font,
+        Rect::new(x + 20.0, top + 44.0, w - 40.0, body_h),
+        ui.p.text_muted,
+    );
+    let bw = 126.0;
+    let bh = 34.0;
+    let by = top + card_h - 20.0 - bh;
+    ui.button(
+        Hit::ConfirmCancel,
+        "b.confirm.cancel",
+        Rect::new(x + 20.0, by, bw, bh),
+        &i18n::t("confirm.cancel"),
+        false,
+    );
+    ui.button(
+        Hit::ConfirmOk,
+        "b.confirm.ok",
+        Rect::new(x + w - 20.0 - bw, by, bw, bh),
+        &i18n::t("confirm.ok"),
+        true,
+    );
+}
+
+/// "just now", "5 min ago" and so on for the update check line.
+fn checked_ago(ts: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let diff = (now - ts).max(0);
+    if diff < 60 {
+        i18n::t("settings.checked_just_now")
+    } else if diff < 3600 {
+        i18n::t("settings.checked_minutes_ago").replace("{n}", &(diff / 60).to_string())
+    } else if diff < 86_400 {
+        i18n::t("settings.checked_hours_ago").replace("{n}", &(diff / 3600).to_string())
+    } else {
+        i18n::t("settings.checked_days_ago").replace("{n}", &(diff / 86_400).to_string())
+    }
 }
 
 /// The first-run guide: four short cards and a Got it button. Opened again
@@ -1497,6 +1669,42 @@ fn draw_settings(
         ui.p.text_faint,
     );
     y += 72.0;
+    let status = crate::update::status();
+    let mut when = if status.checking {
+        i18n::t("settings.checking_updates")
+    } else {
+        match status.last_check {
+            Some(ts) => {
+                let text = i18n::t("settings.last_update_check");
+                text.replace("{when}", &checked_ago(ts))
+            }
+            None => i18n::t("settings.last_update_never"),
+        }
+    };
+    if status.failed && !status.checking {
+        when = format!("{when} · {}", i18n::t("settings.update_failed"));
+    }
+    ui.text(
+        &when,
+        Font::new(TEXT_FAMILY, 10.5),
+        Rect::new(content.left + 4.0, y, content.width() - 8.0, 16.0),
+        ui.p.text_faint,
+    );
+    y += 22.0;
+    let check = if status.checking {
+        i18n::t("settings.checking_updates")
+    } else {
+        i18n::t("settings.check_updates")
+    };
+    let check_w = (36.0 + check.chars().count() as f32 * 7.4).max(120.0);
+    ui.button(
+        Hit::CheckUpdates,
+        "b.check_updates",
+        Rect::new(content.left + 4.0, y, check_w, 32.0),
+        &check,
+        false,
+    );
+    y += 42.0;
     let star = i18n::t("settings.star_github");
     let star_w = (36.0 + star.chars().count() as f32 * 7.4).max(120.0);
     ui.button(
@@ -1504,6 +1712,16 @@ fn draw_settings(
         "b.star",
         Rect::new(content.left + 4.0, y, star_w, 32.0),
         &star,
+        false,
+    );
+    y += 42.0;
+    let reset = i18n::t("settings.reset_settings");
+    let reset_w = (36.0 + reset.chars().count() as f32 * 7.4).max(120.0);
+    ui.button(
+        Hit::ResetSettings,
+        "b.reset_settings",
+        Rect::new(content.left + 4.0, y, reset_w, 32.0),
+        &reset,
         false,
     );
     y += 50.0;
@@ -1859,6 +2077,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let grabbed = PANEL.with(|cell| {
                     let mut guard = cell.borrow_mut();
                     let Some(panel) = guard.as_mut() else { return false };
+                    if panel.confirm.is_some() {
+                        return false;
+                    }
                     panel.drag = None;
                     match panel.hit_at(pos.0, pos.1) {
                         Some(hit @ (Hit::SoundVolume | Hit::JpegQuality)) => {
@@ -1920,6 +2141,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_KEYDOWN => {
+                let confirm_open = PANEL.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .is_some_and(|p| p.confirm.is_some())
+                });
+                if confirm_open {
+                    if wparam.0 as u32 == 0x1B {
+                        PANEL.with(|cell| {
+                            if let Some(p) = cell.borrow_mut().as_mut() {
+                                p.confirm = None;
+                            }
+                        });
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    return LRESULT(0);
+                }
                 match on_key(wparam.0 as u32) {
                     KeyResult::Redraw => {
                         let _ = InvalidateRect(Some(hwnd), None, false);

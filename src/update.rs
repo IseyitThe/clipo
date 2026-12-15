@@ -6,9 +6,12 @@
 //! fresh copy is started. The new copy waits for the old process to exit,
 //! takes the single-instance mutex and shows an "Updated" toast.
 
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Networking::WinHttp::*;
 use windows::core::{PCWSTR, w};
 
@@ -21,6 +24,59 @@ const ASSET_NAME: &str = "clipo.exe";
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(4);
 
+/// Result of a manual "Check for updates", shown once as a toast.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Notice {
+    UpToDate,
+    Failed,
+}
+
+/// What the Settings page shows about the update checker.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Status {
+    /// Unix seconds of the last finished check.
+    pub last_check: Option<i64>,
+    /// A check is running right now.
+    pub checking: bool,
+    /// The last finished check could not talk to GitHub.
+    pub failed: bool,
+}
+
+static CHECKING: AtomicBool = AtomicBool::new(false);
+static STATUS: OnceLock<Mutex<Status>> = OnceLock::new();
+static NOTICE: OnceLock<Mutex<Option<Notice>>> = OnceLock::new();
+
+fn status_slot() -> &'static Mutex<Status> {
+    STATUS.get_or_init(|| Mutex::new(Status::default()))
+}
+
+fn notice_slot() -> &'static Mutex<Option<Notice>> {
+    NOTICE.get_or_init(|| Mutex::new(None))
+}
+
+fn set_status(f: impl FnOnce(&mut Status)) {
+    if let Ok(mut slot) = status_slot().lock() {
+        f(&mut slot);
+    }
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Current update checker state, for the Settings page.
+pub fn status() -> Status {
+    status_slot().lock().map(|s| *s).unwrap_or_default()
+}
+
+/// Take the pending manual-check toast, if any.
+pub fn take_notice() -> Option<Notice> {
+    notice_slot().lock().ok().and_then(|mut s| s.take())
+}
+
 /// Start the background checker. It lives for the whole process and never
 /// touches the UI itself; a successful update only posts the quit command.
 pub fn start_background(controller: HWND) {
@@ -28,7 +84,11 @@ pub fn start_background(controller: HWND) {
     std::thread::spawn(move || {
         std::thread::sleep(FIRST_CHECK_DELAY);
         loop {
-            if check_and_apply(hwnd) {
+            if CHECKING.swap(true, Ordering::SeqCst) {
+                std::thread::sleep(CHECK_EVERY);
+                continue;
+            }
+            if perform_check(hwnd, false) {
                 break;
             }
             std::thread::sleep(CHECK_EVERY);
@@ -36,44 +96,106 @@ pub fn start_background(controller: HWND) {
     });
 }
 
+/// Check for an update right now, from the Settings button. The outcome
+/// arrives as a toast through the `UpdateChanged` command.
+pub fn check_now(controller: HWND) {
+    if CHECKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    set_status(|st| st.checking = true);
+    let hwnd = controller.0 as isize;
+    std::thread::spawn(move || {
+        perform_check(hwnd, true);
+    });
+}
+
+/// Runs one check. The caller has already claimed `CHECKING`.
+fn perform_check(hwnd: isize, manual: bool) -> bool {
+    set_status(|st| st.checking = true);
+    let mut notice: Option<Notice> = None;
+    let applied = check_and_apply(hwnd, &mut notice);
+    let failed = matches!(notice, Some(Notice::Failed));
+    set_status(|st| {
+        st.checking = false;
+        st.last_check = Some(now_secs());
+        st.failed = failed;
+    });
+    CHECKING.store(false, Ordering::SeqCst);
+    if manual {
+        if let Some(n) = notice {
+            if let Ok(mut slot) = notice_slot().lock() {
+                *slot = Some(n);
+            }
+        }
+    }
+    // Let the UI repaint the Settings page (and show a manual-check toast).
+    unsafe {
+        let controller = HWND(hwnd as *mut core::ffi::c_void);
+        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+            Some(controller),
+            crate::app::WM_CLIPO,
+            WPARAM(crate::app::Command::UpdateChanged as usize),
+            LPARAM(0),
+        );
+    }
+    applied
+}
+
 /// One check: returns true when an update was installed and this process is
-/// about to exit.
-fn check_and_apply(hwnd: isize) -> bool {
+/// about to exit. `notice` is filled when a manual check wants to tell the
+/// user what happened.
+fn check_and_apply(hwnd: isize, notice: &mut Option<Notice>) -> bool {
     let Some(body) = http_get(API_HOST, API_PATH) else {
         trace("update: check failed (no response)");
+        *notice = Some(Notice::Failed);
         return false;
     };
+    if body.is_empty() {
+        // GitHub answers 404 when the repository has no releases yet; that
+        // simply means there is nothing newer to install.
+        trace("update: no releases yet");
+        *notice = Some(Notice::UpToDate);
+        return false;
+    }
     let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body) else {
         trace("update: release JSON was not readable");
+        *notice = Some(Notice::Failed);
         return false;
     };
     let Some(tag) = json.get("tag_name").and_then(|v| v.as_str()) else {
         trace("update: release has no tag");
+        *notice = Some(Notice::Failed);
         return false;
     };
     if !is_newer(tag, env!("CARGO_PKG_VERSION")) {
         trace(&format!("update: up to date ({tag})"));
+        *notice = Some(Notice::UpToDate);
         return false;
     }
     trace(&format!("update: found {tag}"));
     let Some(url) = asset_url(&json, tag) else {
         trace("update: release has no clipo.exe asset");
+        *notice = Some(Notice::Failed);
         return false;
     };
     let Some((host, path)) = split_https(&url) else {
         trace(&format!("update: asset url not https: {url}"));
+        *notice = Some(Notice::Failed);
         return false;
     };
     let Some(bytes) = http_get(&host, &path) else {
         trace("update: download failed");
+        *notice = Some(Notice::Failed);
         return false;
     };
     if bytes.len() < 100_000 || bytes.first_chunk::<2>() != Some(b"MZ") {
         trace(&format!("update: downloaded file is not an exe ({} bytes)", bytes.len()));
+        *notice = Some(Notice::Failed);
         return false;
     }
     if !apply_update(&bytes, hwnd) {
         trace("update: could not replace the exe");
+        *notice = Some(Notice::Failed);
         return false;
     }
     trace(&format!("update: installed {tag}, restarting"));
@@ -254,6 +376,9 @@ unsafe fn http_get_inner(
             )
             .ok()?;
             if status != 200 {
+                if status == 404 {
+                    return Some(Vec::new());
+                }
                 return None;
             }
             let mut body = Vec::new();
