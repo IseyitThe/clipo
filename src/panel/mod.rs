@@ -1116,7 +1116,7 @@ fn draw_settings(
             ui,
             row,
             &i18n::t("settings.auto_delete"),
-            Some(&i18n::t("settings.auto_delete.hint")),
+            None,
             settings.auto_delete,
         );
         ui.toggle(

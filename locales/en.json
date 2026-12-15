@@ -1,13 +1,11 @@
 {
   "app.name": "clipo",
   "app.tagline": "screenshot & record",
-
   "tray.capture": "Take screenshot",
   "tray.fullscreen": "Full screen",
   "tray.open": "Open clipo",
   "tray.settings": "Settings",
   "tray.quit": "Quit",
-
   "panel.capture": "Take screenshot",
   "panel.capture_hint": "Select an area, right click for full screen",
   "panel.record": "Record screen",
@@ -23,15 +21,15 @@
   "panel.reveal": "Show in folder",
   "panel.delete": "Remove from list",
   "panel.open_folder": "Open folder",
-
-  "overlay.hint.drag": "Drag to select", "overlay.hint.window": "Click a window", "overlay.hint.fullscreen": "Right click for full screen", "overlay.hint.cancel": "Cancel",
+  "overlay.hint.drag": "Drag to select",
+  "overlay.hint.window": "Click a window",
+  "overlay.hint.fullscreen": "Right click for full screen",
+  "overlay.hint.cancel": "Cancel",
   "overlay.size": "{w} × {h}",
-
   "action.copy": "Copy",
   "action.save": "Save",
   "action.record": "Record area",
   "action.cancel": "Cancel",
-
   "settings.title": "Settings",
   "settings.section.general": "General",
   "settings.section.capture": "Capture",
@@ -64,13 +62,12 @@
   "settings.play_sound": "Play shutter sound",
   "settings.sound_volume": "Volume",
   "settings.show_toast": "Show notification",
-  "settings.history_limit": "History limit",  "settings.history_limit.hint": "How many captures stay in Recent",
+  "settings.history_limit": "History limit",
+  "settings.history_limit.hint": "How many captures can stay in save folder",
   "settings.auto_delete": "Auto-delete old screenshots",
-  "settings.auto_delete.hint": "Only removes captures clipo saved here",
   "settings.retention": "Delete after",
   "settings.retention.days": "{n} days",
   "settings.retention.one": "1 day",
-
   "settings.hotkeys.capture_area": "Capture area",
   "settings.hotkeys.capture_fullscreen": "Capture full screen",
   "settings.hotkeys.open_panel": "Open panel",
@@ -82,7 +79,6 @@
   "settings.about.version": "Version",
   "settings.about.text": "clipo captures fast, stays small, and gets out of your way.",
   "settings.about.licenses": "Open source licenses",
-
   "toast.copied": "Copied to clipboard",
   "toast.saved": "Saved {path}",
   "toast.saved_title": "Saved to file",
@@ -91,7 +87,6 @@
   "toast.nowhere": "Not copied or saved",
   "toast.nowhere_hint": "Turn on copy or save in Settings",
   "toast.save_failed": "Could not save",
-
   "common.done": "Done",
   "common.cancel": "Cancel",
   "common.on": "On",

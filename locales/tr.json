@@ -1,13 +1,11 @@
 {
   "app.name": "clipo",
   "app.tagline": "ekran görüntüsü ve kayıt",
-
   "tray.capture": "Ekran görüntüsü al",
   "tray.fullscreen": "Tam ekran",
   "tray.open": "clipo'yu aç",
   "tray.settings": "Ayarlar",
   "tray.quit": "Çıkış",
-
   "panel.capture": "Ekran görüntüsü al",
   "panel.capture_hint": "Bir alan seç, tam ekran için sağ tıkla",
   "panel.record": "Ekran kaydı",
@@ -23,15 +21,15 @@
   "panel.reveal": "Klasörde göster",
   "panel.delete": "Listeden çıkar",
   "panel.open_folder": "Klasörü aç",
-
-  "overlay.hint.drag": "Alan seçmek için sürükle", "overlay.hint.window": "Pencere için tıkla", "overlay.hint.fullscreen": "Tam ekran için sağ tık", "overlay.hint.cancel": "İptal",
+  "overlay.hint.drag": "Alan seçmek için sürükle",
+  "overlay.hint.window": "Pencere için tıkla",
+  "overlay.hint.fullscreen": "Tam ekran için sağ tık",
+  "overlay.hint.cancel": "İptal",
   "overlay.size": "{w} × {h}",
-
   "action.copy": "Kopyala",
   "action.save": "Kaydet",
   "action.record": "Alanı kaydet",
   "action.cancel": "İptal",
-
   "settings.title": "Ayarlar",
   "settings.section.general": "Genel",
   "settings.section.capture": "Yakalama",
@@ -64,13 +62,12 @@
   "settings.play_sound": "Deklanşör sesi çal",
   "settings.sound_volume": "Ses düzeyi",
   "settings.show_toast": "Bildirim göster",
-  "settings.history_limit": "Geçmiş sınırı",  "settings.history_limit.hint": "Son listesinde kalacak yakalama sayısı",
+  "settings.history_limit": "Geçmiş sınırı",
+  "settings.history_limit.hint": "Klasörde bulunabilecek maksimum görüntü sayısı",
   "settings.auto_delete": "Eski ekran görüntülerini otomatik sil",
-  "settings.auto_delete.hint": "Yalnızca clipo'nun buradaki kayıtları",
   "settings.retention": "Silme süresi",
   "settings.retention.days": "{n} gün",
   "settings.retention.one": "1 gün",
-
   "settings.hotkeys.capture_area": "Alan yakala",
   "settings.hotkeys.capture_fullscreen": "Tam ekran yakala",
   "settings.hotkeys.open_panel": "Paneli aç",
@@ -82,7 +79,6 @@
   "settings.about.version": "Sürüm",
   "settings.about.text": "clipo hızlı yakalar, küçük kalır ve işini bozmaz.",
   "settings.about.licenses": "Açık kaynak lisansları",
-
   "toast.copied": "Panoya kopyalandı",
   "toast.saved_title": "Dosyaya kaydedildi",
   "toast.saved": "Kaydedildi: {path}",
@@ -91,7 +87,6 @@
   "toast.nowhere": "Ne kopyalandı ne kaydedildi",
   "toast.nowhere_hint": "Ayarlardan kopyalamayı veya kaydetmeyi aç",
   "toast.save_failed": "Kaydedilemedi",
-
   "common.done": "Tamam",
   "common.cancel": "İptal",
   "common.on": "Açık",
