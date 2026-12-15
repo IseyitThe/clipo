@@ -334,23 +334,6 @@ pub fn frame_rect(dc: HDC, rect: RECT, color: u32, thickness: i32) {
     }
 }
 
-pub fn round_rect(dc: HDC, rect: RECT, color: u32, radius: i32) {
-    unsafe {
-        let brush = CreateSolidBrush(COLORREF(color));
-        let pen = CreatePen(PS_SOLID, 1, COLORREF(color));
-        if brush.is_invalid() || pen.is_invalid() {
-            return;
-        }
-        let old_brush = SelectObject(dc, brush.into());
-        let old_pen = SelectObject(dc, pen.into());
-        let _ = RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
-        let _ = SelectObject(dc, old_pen);
-        let _ = SelectObject(dc, old_brush);
-        let _ = DeleteObject(brush.into());
-        let _ = DeleteObject(pen.into());
-    }
-}
-
 pub struct Text {
     font: HFONT,
 }

@@ -107,12 +107,7 @@ def main() -> int:
         "        _ => return None,\n"
         "    };\n"
         "    char::from_u32(cp)\n"
-        "}\n"
-        "\n"
-        "/// Every icon name in the subset, for tests and tooling.\n"
-        "pub const NAMES: &[&str] = &[\n"
-        + "".join(f'    "{name}",\n' for name in ICONS)
-        + "];\n",
+        "}\n",
         encoding="utf-8",
     )
     print(f"wrote {OUT.relative_to(ROOT)} with {len(ICONS)} icons")

@@ -53,7 +53,7 @@ function Save-Screen([string]$path) {
 
 $tmp = "C:\Users\Alper\AppData\Local\Temp\opencode"
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root "target\debug\clipo.exe"
+$exe = Join-Path $root "target\release\clipo.exe"
 $err = "$tmp\overlay-err.txt"
 
 Get-Process clipo -ErrorAction SilentlyContinue | Stop-Process -Force

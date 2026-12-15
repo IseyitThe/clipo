@@ -56,16 +56,6 @@ impl Tray {
         Ok(Self { hwnd, icon, data })
     }
 
-    pub fn set_tooltip(&mut self, text: &str) {
-        set_tooltip(&mut self.data, text);
-        unsafe {
-            let _ = Shell_NotifyIconW(
-                windows::Win32::UI::Shell::NIM_MODIFY,
-                &self.data,
-            );
-        }
-    }
-
     /// Consume tray messages. Returns true when the message belonged to us.
     pub fn handle(&self, msg: u32, lparam: LPARAM) -> bool {
         if msg != WM_TRAY {

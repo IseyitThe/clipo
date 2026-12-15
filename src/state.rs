@@ -14,8 +14,6 @@ pub struct AppState {
     pub controller: HWND,
     pub settings: Settings,
     pub history: VecDeque<HistoryEntry>,
-    /// Last capture, kept so the panel can offer "copy again".
-    pub last_copied_at: Option<i64>,
 }
 
 thread_local! {
@@ -28,7 +26,6 @@ pub fn init(controller: HWND, settings: Settings, history: VecDeque<HistoryEntry
             controller,
             settings,
             history,
-            last_copied_at: None,
         });
     });
 }

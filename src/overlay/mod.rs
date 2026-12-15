@@ -419,9 +419,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     invalidate_region(rect);
                 }
                 if done {
-                    unsafe {
-                        let _ = KillTimer(Some(hwnd), TIMER_HOVER);
-                    }
+                    let _ = KillTimer(Some(hwnd), TIMER_HOVER);
                 }
                 LRESULT(0)
             }
@@ -506,9 +504,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 });
                 if arm_hover {
-                    unsafe {
-                        SetTimer(Some(hwnd), TIMER_HOVER, 16, None);
-                    }
+                    SetTimer(Some(hwnd), TIMER_HOVER, 16, None);
                 }
                 if redraw_all {
                     invalidate_all();

@@ -24,19 +24,6 @@ fn parse(json: &str) -> HashMap<String, String> {
     serde_json::from_str(json).unwrap_or_default()
 }
 
-pub fn languages() -> &'static [(&'static str, &'static str)] {
-    static LIST: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
-    LIST.get_or_init(|| LANGUAGES.iter().map(|(code, name, _)| (*code, *name)).collect())
-        .as_slice()
-}
-
-pub fn current() -> String {
-    active()
-        .read()
-        .map(|m| m.get("__code").cloned().unwrap_or_else(|| "en".into()))
-        .unwrap_or_else(|_| "en".into())
-}
-
 /// Resolve a language preference ("system" or a code) and load it.
 pub fn init(preference: &str) {
     let code = if preference == "system" || preference.is_empty() {
@@ -81,9 +68,4 @@ pub fn t(key: &str) -> String {
         }
     }
     key.to_string()
-}
-
-/// Same as [`t`] but takes a `&'static str`, which is the common case.
-pub fn ts(key: &'static str) -> String {
-    t(key)
 }

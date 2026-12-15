@@ -34,15 +34,6 @@ pub fn capture_area() {
     }
 }
 
-/// Capture an already-selected rectangle of the virtual desktop.
-pub fn deliver_region(rect: monitor::RectI) {
-    let monitors = monitor::enumerate();
-    let include_cursor = state::with(|s| s.settings.include_cursor);
-    if let Some(frame) = capture::capture_region(rect, &monitors, include_cursor) {
-        deliver(&frame, "area");
-    }
-}
-
 /// Copy and/or save according to settings, then update history.
 pub fn deliver(frame: &Frame, _tag: &str) {
     // The click belongs to the moment of capture, not to the copy/save work.

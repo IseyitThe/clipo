@@ -64,10 +64,6 @@ impl Rect {
         self.bottom - self.top
     }
 
-    pub fn center(&self) -> (f32, f32) {
-        ((self.left + self.right) / 2.0, (self.top + self.bottom) / 2.0)
-    }
-
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
@@ -88,14 +84,6 @@ impl Rect {
         }
     }
 
-    pub fn to_win32(&self) -> RECT {
-        RECT {
-            left: self.left as i32,
-            top: self.top as i32,
-            right: self.right as i32,
-            bottom: self.bottom as i32,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -183,7 +171,6 @@ fn build_ui_collection(dwrite: &IDWriteFactory) -> Option<IDWriteFontCollection1
 }
 
 pub struct Renderer {
-    factory: ID2D1Factory,
     dwrite: IDWriteFactory,
     /// Outfit as a private collection, so the UI does not depend on the font
     /// being installed. Falls back to the system collection when None.
@@ -244,7 +231,6 @@ impl Renderer {
         }
 
         let mut renderer = Self {
-            factory,
             dwrite,
             collection,
             target,
@@ -340,10 +326,6 @@ impl Renderer {
             );
             let _ = ReleaseDC(None, screen);
         }
-    }
-
-    pub fn size(&self) -> (u32, u32) {
-        self.size
     }
 
     pub fn set_dpi(&mut self, dpi: f32) {
@@ -512,15 +494,6 @@ impl Renderer {
                 None as Option<&ID2D1StrokeStyle>,
             )
         };
-    }
-
-    pub fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Rgba) {
-        // Axis-aligned only; that is all the UI needs.
-        if (y1 - y2).abs() < 0.01 {
-            self.fill(Rect::new(x1.min(x2), y1, (x2 - x1).abs(), width), color);
-        } else if (x1 - x2).abs() < 0.01 {
-            self.fill(Rect::new(x1, y1.min(y2), width, (y2 - y1).abs()), color);
-        }
     }
 
     fn format(&mut self, font: &Font) -> IDWriteTextFormat {

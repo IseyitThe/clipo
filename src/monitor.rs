@@ -1,4 +1,4 @@
-//! Monitor enumeration: rectangles, work areas, DPI and names.
+//! Monitor enumeration: rectangles, work areas and DPI.
 
 use windows::Win32::Foundation::{LPARAM, RECT, TRUE};
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
@@ -36,26 +36,10 @@ impl RectI {
         self.y + self.h
     }
 
-    pub fn center(&self) -> (i32, i32) {
-        (self.x + self.w / 2, self.y + self.h / 2)
-    }
-
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.w <= 0 || self.h <= 0
-    }
-
-    pub fn to_win32(&self) -> RECT {
-        RECT {
-            left: self.x,
-            top: self.y,
-            right: self.right(),
-            bottom: self.bottom(),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -64,7 +48,6 @@ pub struct Monitor {
     pub rect: RectI,
     pub work: RectI,
     pub primary: bool,
-    pub name: String,
     pub dpi: u32,
 }
 
@@ -91,22 +74,7 @@ unsafe extern "system" fn enum_proc(
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let mut name = String::new();
-
-        // MONITORINFOEXW gives us the device name; MONITORINFO is a prefix of it,
-        // so use the extended struct and read the common fields through `info`.
-        let mut ex = windows::Win32::Graphics::Gdi::MONITORINFOEXW::default();
-        ex.monitorInfo.cbSize = std::mem::size_of::<windows::Win32::Graphics::Gdi::MONITORINFOEXW>()
-            as u32;
-        if GetMonitorInfoW(hmon, &mut ex.monitorInfo as *mut _ as *mut MONITORINFO).as_bool() {
-            info = ex.monitorInfo;
-            let len = ex
-                .szDevice
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(ex.szDevice.len());
-            name = String::from_utf16_lossy(&ex.szDevice[..len]);
-        }
+        let _ = GetMonitorInfoW(hmon, &mut info);
 
         let mut dpi_x = 96u32;
         let mut dpi_y = 96u32;
@@ -117,7 +85,6 @@ unsafe extern "system" fn enum_proc(
             rect: RectI::from_win32(info.rcMonitor),
             work: RectI::from_win32(info.rcWork),
             primary: (info.dwFlags & MONITORINFOF_PRIMARY) != 0,
-            name,
             dpi: dpi_x,
         });
         TRUE
@@ -149,16 +116,4 @@ pub fn at_point(x: i32, y: i32) -> Option<Monitor> {
         .find(|m| m.rect.contains(x, y))
         .cloned()
         .or_else(|| primary())
-}
-
-pub fn virtual_bounds() -> RectI {
-    let all = enumerate();
-    if all.is_empty() {
-        return RectI::new(0, 0, 1920, 1080);
-    }
-    let left = all.iter().map(|m| m.rect.x).min().unwrap_or(0);
-    let top = all.iter().map(|m| m.rect.y).min().unwrap_or(0);
-    let right = all.iter().map(|m| m.rect.right()).max().unwrap_or(1920);
-    let bottom = all.iter().map(|m| m.rect.bottom()).max().unwrap_or(1080);
-    RectI::new(left, top, right - left, bottom - top)
 }

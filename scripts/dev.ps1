@@ -53,7 +53,7 @@ function Click-At([IntPtr]$hwnd, [int]$x, [int]$y) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root "target\debug\clipo.exe"
+$exe = Join-Path $root "target\release\clipo.exe"
 $err = "C:\Users\Alper\AppData\Local\Temp\opencode\clipo-err.txt"
 
 Get-Process clipo -ErrorAction SilentlyContinue | Stop-Process -Force

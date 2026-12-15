@@ -61,10 +61,6 @@ impl Anims {
         }
         moving
     }
-
-    pub fn set(&mut self, id: &'static str, value: f32) {
-        self.items.insert((0, id), (value, value));
-    }
 }
 
 pub struct Ui<'a, H: Copy + Eq> {

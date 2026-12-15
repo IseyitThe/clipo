@@ -71,7 +71,6 @@ enum Hit {
     Record,
     Settings,
     Home,
-    Close,
     LangEn,
     LangTr,
     ThemeSystem,
@@ -261,10 +260,6 @@ pub fn hide() {
             panel.page_snapshot = None;
         }
     });
-}
-
-pub fn is_visible() -> bool {
-    PANEL.with(|cell| cell.borrow().as_ref().is_some_and(|p| p.visible))
 }
 
 impl Panel {
@@ -569,10 +564,6 @@ fn action(hit: Hit) {
     let settings = state::with(|s| s.settings.clone());
 
     match hit {
-        Hit::Close => {
-            hide();
-            return;
-        }
         Hit::CaptureArea => {
             hide();
             Command::CaptureArea.post(state::with(|s| s.controller));
@@ -1153,7 +1144,6 @@ fn draw_settings(
                 Rect::new(row.right - 142.0, row.top + 13.0, 142.0, 28.0),
                 &label,
             );
-            ry += 54.0;
         }
     }
 
@@ -1415,28 +1405,6 @@ fn anchor_position(width: i32, height: i32) -> (i32, i32) {
         work.x + work.w - width - margin,
         work.y + work.h - height - margin,
     )
-}
-
-fn apply_corner_region(hwnd: HWND) -> bool {
-    use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
-
-    let mut rc = RECT::default();
-    if unsafe { GetClientRect(hwnd, &mut rc) }.is_err() {
-        return false;
-    }
-    let width = rc.right - rc.left;
-    let height = rc.bottom - rc.top;
-    if width <= 0 || height <= 0 {
-        return false;
-    }
-    let scale = crate::monitor::primary().map(|m| m.scale()).unwrap_or(1.0);
-    let diameter = (2.0 * RADIUS * scale).round() as i32;
-    let region = unsafe { CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter) };
-    if region.is_invalid() {
-        return false;
-    }
-    let result = unsafe { SetWindowRgn(hwnd, Some(region), true) };
-    result != 0
 }
 
 unsafe fn apply_chrome(hwnd: HWND) {

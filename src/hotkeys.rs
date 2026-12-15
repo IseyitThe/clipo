@@ -10,10 +10,8 @@ use crate::app::Command;
 
 #[derive(Clone, Debug)]
 pub struct Binding {
-    pub spec: String,
     pub command: Command,
     pub id: i32,
-    pub ok: bool,
 }
 
 pub struct Hotkeys {
@@ -29,7 +27,7 @@ impl Hotkeys {
         }
     }
 
-    /// Register every non-empty spec. Failures are recorded instead of fatal, so
+    /// Register every non-empty spec. Failures are logged instead of fatal, so
     /// one conflicting key never stops the app from starting.
     pub fn register(hwnd: HWND, specs: &[(String, Command)]) -> Self {
         let mut hotkeys = Self::empty();
@@ -39,17 +37,25 @@ impl Hotkeys {
             }
             let id = hotkeys.next_id;
             hotkeys.next_id += 1;
-            let ok = match parse(spec) {
-                Some((mods, vk)) => unsafe {
-                    RegisterHotKey(Some(hwnd), id, HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0), vk).is_ok()
-                },
-                None => false,
-            };
+            match parse(spec) {
+                Some((mods, vk)) => {
+                    let result = unsafe {
+                        RegisterHotKey(
+                            Some(hwnd),
+                            id,
+                            HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0),
+                            vk,
+                        )
+                    };
+                    if let Err(error) = result {
+                        crate::controller::trace(&format!("hotkey {spec} failed: {error:?}"));
+                    }
+                }
+                None => crate::controller::trace(&format!("hotkey not understood: {spec}")),
+            }
             hotkeys.bindings.push(Binding {
-                spec: spec.clone(),
                 command: *command,
                 id,
-                ok,
             });
         }
         hotkeys
@@ -69,14 +75,6 @@ impl Hotkeys {
             }
         }
         self.bindings.clear();
-    }
-
-    pub fn failures(&self) -> Vec<String> {
-        self.bindings
-            .iter()
-            .filter(|b| !b.ok)
-            .map(|b| b.spec.clone())
-            .collect()
     }
 }
 

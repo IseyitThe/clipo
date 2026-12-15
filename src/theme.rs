@@ -37,15 +37,6 @@ impl Rgba {
         }
     }
 
-    pub fn scale(self, factor: f32) -> Self {
-        Self {
-            r: self.r * factor,
-            g: self.g * factor,
-            b: self.b * factor,
-            a: self.a,
-        }
-    }
-
     pub const fn transparent() -> Self {
         Self {
             r: 0.0,

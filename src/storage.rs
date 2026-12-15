@@ -37,15 +37,6 @@ impl ImageFormat {
             Self::Bmp => "bmp",
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Png => "PNG",
-            Self::Jpeg => "JPEG",
-            Self::Webp => "WebP",
-            Self::Bmp => "BMP",
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -156,12 +147,6 @@ pub mod chrono_like {
 
     #[derive(Clone, Debug)]
     pub struct Stamp {
-        pub year: i64,
-        pub month: u32,
-        pub day: u32,
-        pub hour: u32,
-        pub minute: u32,
-        pub second: u32,
         pub date: String,
         pub time: String,
         pub unix: i64,
@@ -183,16 +168,10 @@ pub mod chrono_like {
             if st.wYear == 0 {
                 return None;
             }
-            let (year, month, day) = (st.wYear as i64, st.wMonth as u32, st.wDay as u32);
+            let (month, day) = (st.wMonth as u32, st.wDay as u32);
             let (hour, minute, second) = (st.wHour as u32, st.wMinute as u32, st.wSecond as u32);
             Some(Self {
-                year,
-                month,
-                day,
-                hour,
-                minute,
-                second,
-                date: format!("{year:04}-{month:02}-{day:02}"),
+                date: format!("{:04}-{month:02}-{day:02}", st.wYear),
                 time: format!("{hour:02}-{minute:02}-{second:02}"),
                 unix,
             })
@@ -216,12 +195,6 @@ pub mod chrono_like {
             let minute = ((rem % 3600) / 60) as u32;
             let second = (rem % 60) as u32;
             Self {
-                year,
-                month: m,
-                day: d,
-                hour,
-                minute,
-                second,
                 date: format!("{year:04}-{m:02}-{d:02}"),
                 time: format!("{hour:02}-{minute:02}-{second:02}"),
                 unix: secs,

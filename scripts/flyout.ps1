@@ -19,7 +19,7 @@ public class Fly {
 
 Get-Process clipo -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 400
-$p = Start-Process -FilePath "C:\Dev\clipo\target\debug\clipo.exe" -PassThru
+$p = Start-Process -FilePath "$PSScriptRoot\..\target\release\clipo.exe" -PassThru
 Start-Sleep -Milliseconds 1800
 
 $root = [System.Windows.Automation.AutomationElement]::RootElement

@@ -33,39 +33,6 @@ impl Frame {
     pub fn stride(&self) -> usize {
         self.width as usize * 4
     }
-
-    pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
-        let x = x.min(self.width.saturating_sub(1));
-        let y = y.min(self.height.saturating_sub(1));
-        let i = y as usize * self.stride() + x as usize * 4;
-        [
-            self.bgra[i],
-            self.bgra[i + 1],
-            self.bgra[i + 2],
-            self.bgra[i + 3],
-        ]
-    }
-
-    /// Crop using coordinates relative to this frame's origin.
-    pub fn sub_image(&self, rect: RectI) -> Option<Self> {
-        let x = rect.x.clamp(0, self.width as i32);
-        let y = rect.y.clamp(0, self.height as i32);
-        let w = rect.w.min(self.width as i32 - x);
-        let h = rect.h.min(self.height as i32 - y);
-        if w <= 0 || h <= 0 {
-            return None;
-        }
-        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
-        for row in 0..h {
-            let start = (y + row) as usize * self.stride() + x as usize * 4;
-            bgra.extend_from_slice(&self.bgra[start..start + w as usize * 4]);
-        }
-        Some(Self {
-            width: w as u32,
-            height: h as u32,
-            bgra,
-        })
-    }
 }
 
 struct Ctx {
@@ -245,18 +212,6 @@ pub fn stitch(rect: &RectI, monitors: &[Monitor], frames: &[Frame]) -> Option<Fr
         }
     }
     Some(out)
-}
-
-/// Capture one screen area across monitors by stitching per-monitor grabs.
-pub fn capture_region(rect: RectI, monitors: &[Monitor], include_cursor: bool) -> Option<Frame> {
-    let mut frames = Vec::new();
-    for monitor in monitors {
-        match capture_monitor(monitor, include_cursor) {
-            Ok(frame) => frames.push(frame),
-            Err(_) => return None,
-        }
-    }
-    stitch(&rect, monitors, &frames)
 }
 
 pub fn intersect(a: &RectI, b: &RectI) -> Option<RectI> {

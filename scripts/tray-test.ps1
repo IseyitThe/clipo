@@ -43,7 +43,7 @@ Remove-Item $err -ErrorAction SilentlyContinue
 Get-Process clipo -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 400
 
-$p = Start-Process -FilePath "C:\Dev\clipo\target\debug\clipo.exe" -ArgumentList "--tray-rect" -RedirectStandardError $err -PassThru
+$p = Start-Process -FilePath "$PSScriptRoot\..\target\release\clipo.exe" -ArgumentList "--tray-rect" -RedirectStandardError $err -PassThru
 Start-Sleep -Milliseconds 2000
 $line = (Get-Content $err -ErrorAction SilentlyContinue | Where-Object { $_ -match 'tray rect' } | Select-Object -First 1)
 Write-Host $line
