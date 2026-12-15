@@ -651,14 +651,15 @@ fn refresh_cursor() {
     // Ask Windows where the pointer really is: the shape must be right even
     // before the first motion message arrives.
     let (cx, cy) = cursor_pos();
-    // 0 none, 1 move-all, 2 vertical, 3 horizontal, 4 diag NW-SE, 5 diag NE-SW.
-    let (hand, pen, size_code) = SESSION.with(|cell| {
+    // 0 cross, 1 hand, 2 pen, 3 move-all, 4 vertical, 5 horizontal,
+    // 6 diag NW-SE, 7 diag NE-SW, 8 disabled (outside the crop).
+    let code = SESSION.with(|cell| {
         let guard = cell.borrow();
         let Some(session) = guard.as_ref() else {
-            return (false, false, 0);
+            return 0;
         };
         let Some(ed) = session.editor.as_ref() else {
-            return (false, false, 0);
+            return 0;
         };
         let monitor = editor::monitor_for(
             &session.monitors,
@@ -667,45 +668,60 @@ fn refresh_cursor() {
         );
         let layout = editor::layout(ed.rect(), ed.scale, monitor);
         if editor::hit_test(&layout, cx, cy).is_some() {
-            return (true, false, 0);
+            return 1;
         }
         if ed.space && ed.inside_or_near(cx, cy) {
-            return (false, false, 1);
+            return 3;
         }
         if let Some(handle) = ed.resize_hit(cx, cy) {
-            let code = match handle {
-                editor::Handle::N | editor::Handle::S => 2,
-                editor::Handle::E | editor::Handle::W => 3,
-                editor::Handle::NW | editor::Handle::SE => 4,
-                editor::Handle::NE | editor::Handle::SW => 5,
+            return match handle {
+                editor::Handle::N | editor::Handle::S => 4,
+                editor::Handle::E | editor::Handle::W => 5,
+                editor::Handle::NW | editor::Handle::SE => 6,
+                editor::Handle::NE | editor::Handle::SW => 7,
             };
-            return (false, false, code);
         }
-        let pen = ed.tool == editor::Tool::Pen && ed.contains(cx, cy);
-        (false, pen, 0)
+        if ed.contains(cx, cy) {
+            return if ed.tool == editor::Tool::Pen { 2 } else { 0 };
+        }
+        // Outside the crop the editor ignores the pointer, so show the
+        // "not allowed" cursor rather than a crosshair.
+        8
     });
     unsafe {
-        if hand {
-            if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
-                let _ = SetCursor(Some(cursor));
+        match code {
+            1 => {
+                if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
+                    let _ = SetCursor(Some(cursor));
+                }
             }
-        } else if pen {
-            if let Some(cursor) = gdi::pen_cursor() {
-                let _ = SetCursor(Some(cursor));
+            2 => {
+                if let Some(cursor) = gdi::pen_cursor() {
+                    let _ = SetCursor(Some(cursor));
+                }
             }
-        } else if size_code != 0 {
-            let id = match size_code {
-                1 => IDC_SIZEALL,
-                2 => IDC_SIZENS,
-                3 => IDC_SIZEWE,
-                4 => IDC_SIZENWSE,
-                _ => IDC_SIZENESW,
-            };
-            if let Ok(cursor) = LoadCursorW(None, id) {
-                let _ = SetCursor(Some(cursor));
+            3..=7 => {
+                let id = match code {
+                    3 => IDC_SIZEALL,
+                    4 => IDC_SIZENS,
+                    5 => IDC_SIZEWE,
+                    6 => IDC_SIZENWSE,
+                    _ => IDC_SIZENESW,
+                };
+                if let Ok(cursor) = LoadCursorW(None, id) {
+                    let _ = SetCursor(Some(cursor));
+                }
             }
-        } else if let Ok(cursor) = LoadCursorW(None, IDC_CROSS) {
-            let _ = SetCursor(Some(cursor));
+            8 => {
+                if let Ok(cursor) = LoadCursorW(None, IDC_NO) {
+                    let _ = SetCursor(Some(cursor));
+                }
+            }
+            _ => {
+                if let Ok(cursor) = LoadCursorW(None, IDC_CROSS) {
+                    let _ = SetCursor(Some(cursor));
+                }
+            }
         }
     }
 }
