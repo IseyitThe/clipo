@@ -209,19 +209,17 @@ pub fn draw_shape(surface: &Surface, shape: &Shape, width: f32) {
             let (ux, uy) = (dx / length, dy / length);
             let (px, py) = (-uy, ux);
 
-            // A solid triangular head with the shaft running into its base.
-            let head = (width * 4.2).max(13.0).min(length * 0.85);
-            let half_head = head * 0.46;
-            let base_x = x1 - ux * head;
-            let base_y = y1 - uy * head;
-
-            surface.stroke(&[(x0, y0), (base_x, base_y)], width, shape.color);
-            surface.triangle_aa(
-                (x1, y1),
-                (base_x + px * half_head, base_y + py * half_head),
-                (base_x - px * half_head, base_y - py * half_head),
-                shape.color,
-            );
+            // An open head: two equal barbs meeting at the tip. The shaft stops
+            // a hair short so the point stays one clean corner.
+            let head = (width * 5.0).max(16.0).min(length * 0.8);
+            let (sin, cos) = 38.0_f32.to_radians().sin_cos();
+            let shaft_end = (x1 - ux * width * 0.4, y1 - uy * width * 0.4);
+            surface.stroke(&[(x0, y0), shaft_end], width, shape.color);
+            for side in [1.0_f32, -1.0] {
+                let bx = x1 - ux * head * cos + px * head * sin * side;
+                let by = y1 - uy * head * cos + py * head * sin * side;
+                surface.stroke(&[(x1, y1), (bx, by)], width, shape.color);
+            }
         }
         Tool::Rect => {
             let (x0, y0) = points[0];

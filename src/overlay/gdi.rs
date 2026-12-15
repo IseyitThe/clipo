@@ -214,56 +214,6 @@ impl Surface {
         }
     }
 
-    /// Antialiased filled triangle, supersampled four times per axis. Used for
-    /// the arrow head, which looks better solid than as two thin lines.
-    pub fn triangle_aa(&self, a: (f32, f32), b: (f32, f32), c: (f32, f32), color: u32) {
-        if self.bgra.is_null() {
-            return;
-        }
-        let r = (color & 0xFF) as f32;
-        let g = ((color >> 8) & 0xFF) as f32;
-        let bl = ((color >> 16) & 0xFF) as f32;
-
-        let x0 = (a.0.min(b.0).min(c.0).floor() as i32).max(0);
-        let y0 = (a.1.min(b.1).min(c.1).floor() as i32).max(0);
-        let x1 = ((a.0.max(b.0).max(c.0).ceil() as i32) + 1).min(self.width);
-        let y1 = ((a.1.max(b.1).max(c.1).ceil() as i32) + 1).min(self.height);
-
-        let side = |p: (f32, f32), q: (f32, f32), x: f32, y: f32| -> f32 {
-            (q.0 - p.0) * (y - p.1) - (q.1 - p.1) * (x - p.0)
-        };
-        let sign = if side(a, b, c.0, c.1) >= 0.0 { 1.0 } else { -1.0 };
-        const SS: i32 = 4;
-
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let mut hits = 0;
-                for sy in 0..SS {
-                    for sx in 0..SS {
-                        let px = x as f32 + (sx as f32 + 0.5) / SS as f32;
-                        let py = y as f32 + (sy as f32 + 0.5) / SS as f32;
-                        if side(a, b, px, py) * sign >= 0.0
-                            && side(b, c, px, py) * sign >= 0.0
-                            && side(c, a, px, py) * sign >= 0.0
-                        {
-                            hits += 1;
-                        }
-                    }
-                }
-                if hits == 0 {
-                    continue;
-                }
-                let cov = hits as f32 / (SS * SS) as f32;
-                let offset = (y as isize * self.width as isize + x as isize) * 4;
-                unsafe {
-                    let p = self.bgra.offset(offset);
-                    *p = blend(*p, bl, cov);
-                    *p.add(1) = blend(*p.add(1), g, cov);
-                    *p.add(2) = blend(*p.add(2), r, cov);
-                }
-            }
-        }
-    }
 }
 
 impl Drop for Surface {
