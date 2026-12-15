@@ -155,17 +155,11 @@ python scripts\gen_font.py                                      # Outfit subset 
 
 ## Licence
 
-clipo is source-available under the **PolyForm Noncommercial License 1.0.0**
-(see [LICENSE](LICENSE)).
+MIT, see [LICENSE](LICENSE). Use it, change it, share it, or build on it freely;
+just keep the copyright notice. Contributions are welcome under the same terms.
 
-- Anyone may use, change, share and contribute to it for noncommercial
-  purposes.
-- Selling it, or using it for commercial advantage, is not allowed. For a
-  commercial licence, contact the author.
-- Contributions are welcome and are licensed under the same terms; you keep
-  the copyright to your work.
-- Any public distribution or public project that includes clipo or a modified
-  version must credit: **clipo by Alper (https://github.com/alper-dev)**.
+A credit ("clipo by Alper, https://github.com/alper-dev") is appreciated when
+you share something built with it, but it is not required.
 
 ## Third-party assets
 
