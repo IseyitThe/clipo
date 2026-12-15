@@ -128,39 +128,99 @@ impl Surface {
 }
 
 impl Surface {
-    /// A filled anti-aliased dot, used to build smooth thick lines.
-    pub fn dot(&self, cx: f32, cy: f32, radius: f32, color: u32) {
-        let rect = RECT {
-            left: (cx - radius).floor() as i32,
-            top: (cy - radius).floor() as i32,
-            right: (cx + radius).ceil() as i32,
-            bottom: (cy + radius).ceil() as i32,
-        };
-        self.fill_round_aa(rect, color, radius);
-    }
-
-    /// A thick line with soft edges: dots walked along every segment. GDI's own
-    /// pens cannot anti-alias, and annotations are small and close up, so the
-    /// difference is easy to see.
+    /// A thick antialiased line: every pixel gets one coverage value taken
+    /// from its distance to the whole path, then the colour is blended once.
+    /// Stamping dots along the line (the old way) blended the same edge pixels
+    /// dozens of times, which pushed soft edges to full opacity and left
+    /// stair steps.
     pub fn stroke(&self, points: &[(f32, f32)], width: f32, color: u32) {
+        if self.bgra.is_null() || points.is_empty() {
+            return;
+        }
         let radius = (width * 0.5).max(0.6);
-        for pair in points.windows(2) {
-            let (x0, y0) = pair[0];
-            let (x1, y1) = pair[1];
-            let (dx, dy) = (x1 - x0, y1 - y0);
-            let length = (dx * dx + dy * dy).sqrt();
-            let steps = (length / radius.max(0.6)).ceil().max(1.0) as i32;
-            for step in 0..=steps {
-                let t = step as f32 / steps as f32;
-                self.dot(x0 + dx * t, y0 + dy * t, radius, color);
+        let grow = radius + 1.0;
+
+        let (mut min_x, mut min_y) = (f32::MAX, f32::MAX);
+        let (mut max_x, mut max_y) = (f32::MIN, f32::MIN);
+        for (x, y) in points {
+            min_x = min_x.min(*x);
+            min_y = min_y.min(*y);
+            max_x = max_x.max(*x);
+            max_y = max_y.max(*y);
+        }
+        let bx0 = ((min_x - grow).floor() as i32).clamp(0, self.width);
+        let by0 = ((min_y - grow).floor() as i32).clamp(0, self.height);
+        let bx1 = ((max_x + grow).ceil() as i32).clamp(0, self.width);
+        let by1 = ((max_y + grow).ceil() as i32).clamp(0, self.height);
+        let bw = (bx1 - bx0) as usize;
+        let bh = (by1 - by0) as usize;
+        if bw == 0 || bh == 0 {
+            return;
+        }
+
+        // Coverage of the union of all capsules, kept as the maximum so two
+        // overlapping stretches do not add up.
+        let mut mask = vec![0u8; bw * bh];
+        let stamp = |a: (f32, f32), b: (f32, f32), mask: &mut Vec<u8>| {
+            let sx0 = ((a.0.min(b.0) - grow).floor() as i32).clamp(bx0, bx1);
+            let sy0 = ((a.1.min(b.1) - grow).floor() as i32).clamp(by0, by1);
+            let sx1 = ((a.0.max(b.0) + grow).ceil() as i32).clamp(bx0, bx1);
+            let sy1 = ((a.1.max(b.1) + grow).ceil() as i32).clamp(by0, by1);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len2 = dx * dx + dy * dy;
+            for y in sy0..sy1 {
+                let py = y as f32 + 0.5;
+                for x in sx0..sx1 {
+                    let px = x as f32 + 0.5;
+                    let t = if len2 > 0.0 {
+                        (((px - a.0) * dx + (py - a.1) * dy) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let cx = a.0 + dx * t;
+                    let cy = a.1 + dy * t;
+                    let d = ((px - cx) * (px - cx) + (py - cy) * (py - cy)).sqrt();
+                    let cov = (radius + 0.5 - d).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        let i = (y - by0) as usize * bw + (x - bx0) as usize;
+                        let v = (cov * 255.0).round() as u8;
+                        if v > mask[i] {
+                            mask[i] = v;
+                        }
+                    }
+                }
+            }
+        };
+
+        if points.len() == 1 {
+            stamp(points[0], points[0], &mut mask);
+        } else {
+            for pair in points.windows(2) {
+                stamp(pair[0], pair[1], &mut mask);
             }
         }
-        if points.len() == 1 {
-            self.dot(points[0].0, points[0].1, radius, color);
+
+        let r = (color & 0xFF) as f32;
+        let g = ((color >> 8) & 0xFF) as f32;
+        let b = ((color >> 16) & 0xFF) as f32;
+        for y in 0..bh {
+            for x in 0..bw {
+                let m = mask[y * bw + x];
+                if m == 0 {
+                    continue;
+                }
+                let cov = m as f32 / 255.0;
+                let offset = ((by0 as usize + y) * self.width as usize + (bx0 as usize + x)) * 4;
+                unsafe {
+                    let p = self.bgra.add(offset);
+                    *p = blend(*p, b, cov);
+                    *p.add(1) = blend(*p.add(1), g, cov);
+                    *p.add(2) = blend(*p.add(2), r, cov);
+                }
+            }
         }
     }
 }
-
 /// Coverage of a pixel centre inside a rounded rectangle, 0..1.
 fn coverage(x: f32, y: f32, rect: RECT, radius: f32) -> f32 {
     let left = rect.left as f32;
