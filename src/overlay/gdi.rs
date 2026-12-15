@@ -213,6 +213,57 @@ impl Surface {
             }
         }
     }
+
+    /// Antialiased filled triangle, supersampled four times per axis. Used for
+    /// the arrow head, which looks better solid than as two thin lines.
+    pub fn triangle_aa(&self, a: (f32, f32), b: (f32, f32), c: (f32, f32), color: u32) {
+        if self.bgra.is_null() {
+            return;
+        }
+        let r = (color & 0xFF) as f32;
+        let g = ((color >> 8) & 0xFF) as f32;
+        let bl = ((color >> 16) & 0xFF) as f32;
+
+        let x0 = (a.0.min(b.0).min(c.0).floor() as i32).max(0);
+        let y0 = (a.1.min(b.1).min(c.1).floor() as i32).max(0);
+        let x1 = ((a.0.max(b.0).max(c.0).ceil() as i32) + 1).min(self.width);
+        let y1 = ((a.1.max(b.1).max(c.1).ceil() as i32) + 1).min(self.height);
+
+        let side = |p: (f32, f32), q: (f32, f32), x: f32, y: f32| -> f32 {
+            (q.0 - p.0) * (y - p.1) - (q.1 - p.1) * (x - p.0)
+        };
+        let sign = if side(a, b, c.0, c.1) >= 0.0 { 1.0 } else { -1.0 };
+        const SS: i32 = 4;
+
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let mut hits = 0;
+                for sy in 0..SS {
+                    for sx in 0..SS {
+                        let px = x as f32 + (sx as f32 + 0.5) / SS as f32;
+                        let py = y as f32 + (sy as f32 + 0.5) / SS as f32;
+                        if side(a, b, px, py) * sign >= 0.0
+                            && side(b, c, px, py) * sign >= 0.0
+                            && side(c, a, px, py) * sign >= 0.0
+                        {
+                            hits += 1;
+                        }
+                    }
+                }
+                if hits == 0 {
+                    continue;
+                }
+                let cov = hits as f32 / (SS * SS) as f32;
+                let offset = (y as isize * self.width as isize + x as isize) * 4;
+                unsafe {
+                    let p = self.bgra.offset(offset);
+                    *p = blend(*p, bl, cov);
+                    *p.add(1) = blend(*p.add(1), g, cov);
+                    *p.add(2) = blend(*p.add(2), r, cov);
+                }
+            }
+        }
+    }
 }
 
 impl Drop for Surface {
@@ -384,7 +435,90 @@ fn build_pen_cursor() -> Option<windows::Win32::UI::WindowsAndMessaging::HCURSOR
     use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HCURSOR, HICON, ICONINFO};
 
     const SIZE: i32 = 32;
+    const SS: i32 = 4;
     let count = (SIZE * SIZE) as usize;
+
+    // A pencil drawn from one distance function, so every edge is smooth at a
+    // size where a font glyph or a scaled bitmap would turn to mush.
+    // 32 px grid: the tip sits on pixel (4, 27), the pencil runs up and right.
+    let tip = (4.5_f32, 27.5_f32);
+    let axis = (0.707_106_77_f32, -0.707_106_77_f32);
+    let across = (0.707_106_77_f32, 0.707_106_77_f32);
+    let taper = 7.0_f32; // the sharpened part
+    let end = 27.0_f32;
+    let half = 3.2_f32;
+
+    let pencil = |x: f32, y: f32| -> f32 {
+        let dx = x - tip.0;
+        let dy = y - tip.1;
+        let u = dx * axis.0 + dy * axis.1;
+        let v = (dx * across.0 + dy * across.1).abs();
+
+        // Body: a rounded bar from the taper to the flat end.
+        let mid = (taper + end) * 0.5;
+        let hx = (end - taper) * 0.5;
+        let radius = 1.0_f32;
+        let qx = (u - mid).abs() - (hx - radius);
+        let qy = v - (half - radius);
+        let body = qx.max(qy).min(0.0)
+            + (qx.max(0.0) * qx.max(0.0) + qy.max(0.0) * qy.max(0.0)).sqrt()
+            - radius;
+
+        // Tip: a wedge from the point to the taper, cut off where it meets
+        // the body.
+        let slope = half / taper;
+        let wedge = ((v - slope * u) / (1.0 + slope * slope).sqrt())
+            .max(-u)
+            .max(u - taper);
+
+        body.min(wedge)
+    };
+
+    let mut pixels = vec![0u8; count * 4];
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let mut acc_a = 0.0_f32;
+            let mut acc_r = 0.0_f32;
+            let mut acc_g = 0.0_f32;
+            let mut acc_b = 0.0_f32;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let px = x as f32 + (sx as f32 + 0.5) / SS as f32;
+                    let py = y as f32 + (sy as f32 + 0.5) / SS as f32;
+                    let d = pencil(px, py);
+                    let (r, g, b, a) = if d <= 0.0 {
+                        // A dark band where the sharpened wood meets the body.
+                        let dx = px - tip.0;
+                        let dy = py - tip.1;
+                        let u = dx * axis.0 + dy * axis.1;
+                        if (u - taper).abs() < 0.8 {
+                            (28.0, 28.0, 32.0, 1.0)
+                        } else {
+                            (255.0, 255.0, 255.0, 1.0)
+                        }
+                    } else if d <= 1.0 {
+                        (20.0, 20.0, 24.0, 0.92)
+                    } else {
+                        (0.0, 0.0, 0.0, 0.0)
+                    };
+                    acc_a += a;
+                    acc_r += r * a;
+                    acc_g += g * a;
+                    acc_b += b * a;
+                }
+            }
+            let total = (SS * SS) as f32;
+            let alpha = acc_a / total;
+            let i = ((y * SIZE + x) as usize) * 4;
+            if alpha > 0.0 {
+                // Straight alpha for icon bitmaps; GDI order is BGRA.
+                pixels[i] = (acc_b / acc_a).clamp(0.0, 255.0) as u8;
+                pixels[i + 1] = (acc_g / acc_a).clamp(0.0, 255.0) as u8;
+                pixels[i + 2] = (acc_r / acc_a).clamp(0.0, 255.0) as u8;
+                pixels[i + 3] = (alpha * 255.0).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
 
     unsafe {
         let info = BITMAPINFO {
@@ -405,91 +539,7 @@ fn build_pen_cursor() -> Option<windows::Win32::UI::WindowsAndMessaging::HCURSOR
             let _ = DeleteObject(color.into());
             return None;
         }
-
-        let dc = CreateCompatibleDC(None);
-        let old = SelectObject(dc, color.into());
-        let glyph = crate::icons::glyph("pencil")?;
-        // Lucide is a stroke font, so one pass leaves a hollow outline at this
-        // size. Two by two passes close the body into a solid pencil.
-        let font = Text::with_family(24, true, crate::icons::FAMILY)?;
-        let text = glyph.to_string();
-        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (0, 2)] {
-            font.draw(
-                dc,
-                &text,
-                RECT {
-                    left: dx,
-                    top: dy,
-                    right: SIZE + dx,
-                    bottom: SIZE + dy,
-                },
-                0x00FF_FFFF,
-                true,
-            );
-        }
-        let _ = SelectObject(dc, old);
-        let _ = DeleteDC(dc);
-
-        // GDI leaves alpha at zero: turn the glyph's brightness into coverage,
-        // then add a rim one pixel out so the cursor stays visible on white.
-        let px = bits as *mut u8;
-        let mut coverage = vec![0u8; count];
-        for i in 0..count {
-            let p = px.add(i * 4);
-            coverage[i] = (*p).max(*p.add(1)).max(*p.add(2));
-        }
-        let mut outline = vec![false; count];
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let i = (y * SIZE + x) as usize;
-                if coverage[i] > 10 {
-                    continue;
-                }
-                let solid = |dx: i32, dy: i32| {
-                    let nx = x + dx;
-                    let ny = y + dy;
-                    nx >= 0
-                        && ny >= 0
-                        && nx < SIZE
-                        && ny < SIZE
-                        && coverage[(ny * SIZE + nx) as usize] > 40
-                };
-                outline[i] = solid(1, 0) || solid(-1, 0) || solid(0, 1) || solid(0, -1);
-            }
-        }
-        let mut tip = (2_i32, SIZE - 6);
-        let mut best = i32::MIN;
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let i = (y * SIZE + x) as usize;
-                if coverage[i] > 40 && y - x > best {
-                    best = y - x;
-                    tip = (x, y);
-                }
-            }
-        }
-        for i in 0..count {
-            let p = px.add(i * 4);
-            let c = coverage[i];
-            if c > 0 {
-                // Icon bitmaps take straight alpha, not premultiplied.
-                *p = 255;
-                *p.add(1) = 255;
-                *p.add(2) = 255;
-                *p.add(3) = c;
-            } else if outline[i] {
-                *p = 0;
-                *p.add(1) = 0;
-                *p.add(2) = 0;
-                *p.add(3) = 120;
-            } else {
-                *p = 0;
-                *p.add(1) = 0;
-                *p.add(2) = 0;
-                *p.add(3) = 0;
-            }
-        }
-
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
 
         let mask = CreateBitmap(SIZE, SIZE, 1, 1, None);
         let icon = ICONINFO {

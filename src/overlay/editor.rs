@@ -202,22 +202,26 @@ pub fn draw_shape(surface: &Surface, shape: &Shape, width: f32) {
     match shape.tool {
         Tool::Pen => surface.stroke(&points, width, shape.color),
         Tool::Arrow => {
-            surface.stroke(&points, width, shape.color);
-
-            // A chevron at the tip, sized with the stroke.
             let (x0, y0) = points[0];
             let (x1, y1) = points[1];
-            let head = (width * 3.2).max(9.0);
             let (dx, dy) = (x1 - x0, y1 - y0);
             let length = (dx * dx + dy * dy).sqrt().max(1.0);
             let (ux, uy) = (dx / length, dy / length);
-            let angle = 0.55_f32; // about 32 degrees each side
-            let (sin, cos) = (angle.sin(), angle.cos());
-            for sign in [1.0_f32, -1.0] {
-                let rx = -(ux * cos - uy * sin * sign);
-                let ry = -(ux * sin * sign + uy * cos);
-                surface.stroke(&[(x1, y1), (x1 + rx * head, y1 + ry * head)], width, shape.color);
-            }
+            let (px, py) = (-uy, ux);
+
+            // A solid triangular head with the shaft running into its base.
+            let head = (width * 4.2).max(13.0).min(length * 0.85);
+            let half_head = head * 0.46;
+            let base_x = x1 - ux * head;
+            let base_y = y1 - uy * head;
+
+            surface.stroke(&[(x0, y0), (base_x, base_y)], width, shape.color);
+            surface.triangle_aa(
+                (x1, y1),
+                (base_x + px * half_head, base_y + py * half_head),
+                (base_x - px * half_head, base_y - py * half_head),
+                shape.color,
+            );
         }
         Tool::Rect => {
             let (x0, y0) = points[0];
