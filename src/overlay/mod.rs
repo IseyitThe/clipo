@@ -536,7 +536,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         );
                         let layout = editor::layout(ed.rect(), ed.scale, monitor);
                         let over_bar = editor::pointer_over(&layout, x, y);
-                        match editor::hit_test(&layout, x, y) {
+                        let hit = editor::hit_test(&layout, x, y);
+                        // Pressing the toolbar while a text box is active
+                        // finishes that text first, so it is kept.
+                        if hit.is_some() && ed.typing() {
+                            ed.commit();
+                        }
+                        match hit {
                             Some(editor::ToolbarHit::Tool(tool)) => ed.tool = tool,
                             Some(editor::ToolbarHit::Color(color)) => ed.color = color,
                             // Accept on release: closing the overlay while the
@@ -555,7 +561,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                     } else if let Some(handle) = ed.resize_hit(x, y) {
                                         ed.start_resize(handle, x, y);
                                     } else if ed.contains(x, y) {
-                                        ed.begin(x, y);
+                                        if ed.tool == editor::Tool::Text {
+                                            // Finish any text already typed,
+                                            // then start a new box here.
+                                            ed.commit();
+                                            ed.begin_text(x, y);
+                                        } else {
+                                            ed.begin(x, y);
+                                        }
                                     }
                                 }
                             }
@@ -609,12 +622,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             let layout = editor::layout(ed.rect(), ed.scale, monitor);
                             // Only when the release is still on the tick; a
                             // press dragged off cancels like any button.
-                            confirm = editor::item_at(&layout, x, y) == Some(8);
+                            confirm = editor::item_at(&layout, x, y) == Some(10);
                             redraw = true;
                             return;
                         }
                         if ed.grab.is_some() {
                             ed.end_grab();
+                        } else if ed.typing() {
+                            // A click that started a text box leaves it open
+                            // for typing; the release must not commit it yet.
                         } else {
                             ed.commit();
                         }
@@ -692,17 +708,67 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_KEYDOWN => {
+                let mut redraw = true;
                 match wparam.0 as u32 {
                     0x1B => {
-                        // Escape leaves the editor without a shot.
-                        finish(None);
+                        // Escape throws away the text being typed first; a
+                        // second Escape leaves the editor without a shot.
+                        let typing = SESSION.with(|cell| {
+                            let mut guard = cell.borrow_mut();
+                            let Some(ed) = guard.as_mut().and_then(|s| s.editor.as_mut()) else {
+                                return false;
+                            };
+                            if ed.typing() {
+                                ed.discard_text();
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if !typing {
+                            finish(None);
+                        }
                     }
-                    0x0D => confirm_edit(),
-                    49..=51 => {
+                    0x0D => {
+                        // Enter finishes the text box; otherwise it accepts.
+                        let typing = SESSION.with(|cell| {
+                            let mut guard = cell.borrow_mut();
+                            let Some(ed) = guard.as_mut().and_then(|s| s.editor.as_mut()) else {
+                                return false;
+                            };
+                            if ed.typing() {
+                                ed.commit();
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                        if typing {
+                            invalidate_all();
+                        } else {
+                            confirm_edit();
+                        }
+                        redraw = false;
+                    }
+                    0x08 => {
+                        // Backspace edits the text box.
+                        SESSION.with(|cell| {
+                            if let Some(ed) = cell
+                                .borrow_mut()
+                                .as_mut()
+                                .and_then(|s| s.editor.as_mut())
+                            {
+                                ed.text_backspace();
+                            }
+                        });
+                    }
+                    49..=53 => {
                         let tool = match wparam.0 as u32 {
                             49 => editor::Tool::Pen,
                             50 => editor::Tool::Arrow,
-                            _ => editor::Tool::Rect,
+                            51 => editor::Tool::Rect,
+                            52 => editor::Tool::Text,
+                            _ => editor::Tool::Blur,
                         };
                         SESSION.with(|cell| {
                             if let Some(ed) = cell
@@ -710,29 +776,63 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 .as_mut()
                                 .and_then(|s| s.editor.as_mut())
                             {
-                                ed.tool = tool;
+                                // Typing digits belongs in the text box.
+                                if !ed.typing() {
+                                    ed.tool = tool;
+                                }
                             }
                         });
-                        invalidate_all();
                     }
                     0x20 => {
-                        // Space turns the pointer into a move handle.
+                        // Space turns the pointer into a move handle, unless
+                        // it is a space character going into a text box.
                         SESSION.with(|cell| {
                             if let Some(ed) = cell
                                 .borrow_mut()
                                 .as_mut()
                                 .and_then(|s| s.editor.as_mut())
                             {
-                                ed.space = true;
+                                if !ed.typing() {
+                                    ed.space = true;
+                                }
                             }
                         });
                         refresh_cursor();
                     }
-                    _ => {}
+                    _ => {
+                        redraw = false;
+                    }
+                }
+                if redraw {
+                    invalidate_all();
                 }
                 LRESULT(0)
             }
-            WM_KEYUP => {
+            WM_CHAR => {
+                // Typed characters go into the text box being edited.
+                let code = wparam.0 as u32;
+                let mut changed = false;
+                if let Some(ch) = char::from_u32(code) {
+                    if !ch.is_control() {
+                        SESSION.with(|cell| {
+                            if let Some(ed) = cell
+                                .borrow_mut()
+                                .as_mut()
+                                .and_then(|s| s.editor.as_mut())
+                            {
+                                if ed.typing() {
+                                    ed.text_char(ch);
+                                    changed = true;
+                                }
+                            }
+                        });
+                    }
+                }
+                if changed {
+                    invalidate_all();
+                }
+                LRESULT(0)
+            }            WM_KEYUP => {
                 if wparam.0 == 0x20 {
                     SESSION.with(|cell| {
                         if let Some(ed) = cell
@@ -793,7 +893,11 @@ fn refresh_cursor() {
             };
         }
         if ed.contains(cx, cy) {
-            return if ed.tool == editor::Tool::Pen { 2 } else { 0 };
+            return match ed.tool {
+                editor::Tool::Pen => 2,
+                editor::Tool::Text => 9,
+                _ => 0,
+            };
         }
         // Outside the crop the editor ignores the pointer, so show the
         // "not allowed" cursor rather than a crosshair.
@@ -825,6 +929,11 @@ fn refresh_cursor() {
             }
             8 => {
                 if let Ok(cursor) = LoadCursorW(None, IDC_NO) {
+                    let _ = SetCursor(Some(cursor));
+                }
+            }
+            9 => {
+                if let Ok(cursor) = LoadCursorW(None, IDC_IBEAM) {
                     let _ = SetCursor(Some(cursor));
                 }
             }
@@ -1078,8 +1187,30 @@ fn paint_editor(
                 .iter()
                 .map(|(px, py)| (px - win.origin.0, py - win.origin.1))
                 .collect(),
+            text: shape.text.clone(),
         };
         editor::draw_shape(&win.back, &shifted, ed.stroke_width());
+        if shape.tool == editor::Tool::Text {
+            // A caret after the typed text, so the box reads as active.
+            let tx = shape.points[0].0 - win.origin.0;
+            let ty = shape.points[0].1 - win.origin.1;
+            let font_px = (18.0 * ed.scale).round() as i32;
+            let width_px = editor::with_text_font(ed.stroke_width(), |font| {
+                font.measure(dc, &shape.text).0
+            })
+            .unwrap_or(0);
+            let caret_x = tx + width_px + 1;
+            gdi::fill(
+                dc,
+                RECT {
+                    left: caret_x,
+                    top: ty + 2,
+                    right: caret_x + (2.0 * ed.scale).max(1.5) as i32,
+                    bottom: ty + font_px + 2,
+                },
+                shape.color,
+            );
+        }
     }
 
     // The toolbar is drawn once, on whichever monitor holds it.

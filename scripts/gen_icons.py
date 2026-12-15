@@ -57,6 +57,8 @@ ICONS = [
     "arrow-up-right",
     "square",
     "undo-2",
+    "type",
+    "grid-2x2",
 ]
 
 

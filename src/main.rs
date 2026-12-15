@@ -15,6 +15,7 @@ mod i18n;
 mod monitor;
 mod overlay;
 mod panel;
+mod retention;
 mod icons;
 mod sound;
 mod state;

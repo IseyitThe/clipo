@@ -98,6 +98,11 @@ enum Hit {
     BindPanel,
     BindRecord,
     ResetHotkeys,
+    HistMinus,
+    HistPlus,
+    ToggleAutoDelete,
+    RetMinus,
+    RetPlus,
 }
 
 pub struct Panel {
@@ -646,14 +651,87 @@ fn action(hit: Hit) {
             update(|s| s.hotkeys = storage::HotkeyConfig::default());
             reload_hotkeys();
         }
+        Hit::HistMinus => {
+            update(|s| s.history_limit = s.history_limit.saturating_sub(10).max(10));
+            trim_history();
+        }
+        Hit::HistPlus => {
+            update(|s| s.history_limit = (s.history_limit + 10).min(500));
+            trim_history();
+        }
+        Hit::ToggleAutoDelete => {
+            update(|s| s.auto_delete = !s.auto_delete);
+            crate::retention::sweep();
+        }
+        Hit::RetMinus => {
+            update(|s| s.retention_days = prev_retention(s.retention_days));
+            crate::retention::sweep();
+        }
+        Hit::RetPlus => {
+            update(|s| s.retention_days = next_retention(s.retention_days));
+            crate::retention::sweep();
+        }
         _ => {}
     }
     invalidate();
 }
 
+/// Drop recent rows over the configured history limit and save the list.
+fn trim_history() {
+    state::with(|s| {
+        let limit = s.settings.history_limit.max(1) as usize;
+        if s.history.len() > limit {
+            s.history.truncate(limit);
+            storage::save_history(&s.history);
+        }
+    });
+}
+
+/// Retention period choices, in days.
+const RETENTION_DAYS: [u32; 7] = [1, 7, 14, 30, 90, 180, 365];
+
+fn next_retention(current: u32) -> u32 {
+    RETENTION_DAYS
+        .iter()
+        .copied()
+        .find(|&d| d > current)
+        .unwrap_or(*RETENTION_DAYS.last().unwrap())
+}
+
+fn prev_retention(current: u32) -> u32 {
+    RETENTION_DAYS
+        .iter()
+        .rev()
+        .copied()
+        .find(|&d| d < current)
+        .unwrap_or(RETENTION_DAYS[0])
+}
+
 // ---------------------------------------------------------------------------
 // Drawing
 // ---------------------------------------------------------------------------
+
+/// A minus / value / plus control, for small numeric settings.
+fn stepper(
+    ui: &mut Ui<'_, Hit>,
+    minus: (Hit, &'static str),
+    plus: (Hit, &'static str),
+    rect: Rect,
+    value: &str,
+) {
+    let size = rect.height();
+    let left = Rect::new(rect.left, rect.top, size, size);
+    let right = Rect::new(rect.right - size, rect.top, size, size);
+    let middle = Rect::new(
+        left.right + 4.0,
+        rect.top,
+        right.left - left.right - 8.0,
+        rect.height(),
+    );
+    ui.button(minus.0, minus.1, left, "-", false);
+    ui.text_centered(value, Font::new(TEXT_FAMILY, 11.5).bold(), middle, ui.p.text);
+    ui.button(plus.0, plus.1, right, "+", false);
+}
 
 fn draw_home(
     ui: &mut Ui<'_, Hit>,
@@ -829,7 +907,7 @@ fn draw_settings(
 
     // -- general ------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.general"));
-    let mut col = card(ui, content, y, &[54.0, 54.0, 54.0]);
+    let mut col = card(ui, content, y, &[54.0, 54.0, 54.0, 54.0]);
     let mut ry = col.top;
 
     let row = Rect::new(col.left, ry, col.width(), 54.0);
@@ -855,6 +933,23 @@ fn draw_settings(
         seg,
         &[sys.as_str(), dark.as_str(), light.as_str()],
         selected,
+    );
+    ry += 54.0;
+
+    let row = Rect::new(col.left, ry, col.width(), 54.0);
+    setting_row(
+        ui,
+        row,
+        &i18n::t("settings.history_limit"),
+        Some(&i18n::t("settings.history_limit.hint")),
+        true,
+    );
+    stepper(
+        ui,
+        (Hit::HistMinus, "s.hist.minus"),
+        (Hit::HistPlus, "s.hist.plus"),
+        Rect::new(row.right - 112.0, row.top + 13.0, 112.0, 28.0),
+        &settings.history_limit.to_string(),
     );
     ry += 54.0;
 
@@ -891,14 +986,19 @@ fn draw_settings(
 
     // -- output -------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.output"));
-    let mut output_rows: Vec<f32> = if settings.save_to_file {
-        vec![54.0, 54.0, 62.0, 80.0, 54.0]
+    let output_rows: Vec<f32> = if settings.save_to_file {
+        let mut rows = vec![54.0, 54.0, 62.0, 80.0, 54.0];
+        if settings.image_format == ImageFormat::Jpeg {
+            rows.push(44.0);
+        }
+        rows.push(54.0);
+        if settings.auto_delete {
+            rows.push(54.0);
+        }
+        rows
     } else {
         vec![54.0, 54.0]
     };
-    if settings.save_to_file && settings.image_format == ImageFormat::Jpeg {
-        output_rows.push(44.0);
-    }
     col = card(ui, content, y, &output_rows);
     let mut ry = col.top;
 
@@ -1016,6 +1116,44 @@ fn draw_settings(
                 row.at(row.width() - 46.0, 14.0, 42.0, 16.0),
                 ui.p.text_faint,
             );
+            ry += 44.0;
+        }
+
+        // Auto retention: old saves of our own get removed.
+        let row = Rect::new(col.left, ry, col.width(), 54.0);
+        setting_row(
+            ui,
+            row,
+            &i18n::t("settings.auto_delete"),
+            Some(&i18n::t("settings.auto_delete.hint")),
+            settings.auto_delete,
+        );
+        ui.toggle(
+            Hit::ToggleAutoDelete,
+            "h.autodelete",
+            "v.autodelete",
+            Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
+            settings.auto_delete,
+        );
+        ry += 54.0;
+
+        if settings.auto_delete {
+            let row = Rect::new(col.left, ry, col.width(), 54.0);
+            setting_row(ui, row, &i18n::t("settings.retention"), None, false);
+            let days = settings.retention_days;
+            let label = if days == 1 {
+                i18n::t("settings.retention.one")
+            } else {
+                i18n::t("settings.retention.days").replace("{n}", &days.to_string())
+            };
+            stepper(
+                ui,
+                (Hit::RetMinus, "s.ret.minus"),
+                (Hit::RetPlus, "s.ret.plus"),
+                Rect::new(row.right - 142.0, row.top + 13.0, 142.0, 28.0),
+                &label,
+            );
+            ry += 54.0;
         }
     }
 

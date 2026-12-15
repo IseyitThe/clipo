@@ -229,79 +229,24 @@ pub fn dump_icon(path: &std::path::Path) -> bool {
     }
 }
 
-/// Four corner brackets with a dot: a crop mark.
-///
-/// Built as a 32-bit ICONIMAGE and handed to CreateIconFromResourceEx, which
-/// honours the alpha channel. (A 32bpp HBITMAP from CreateBitmap does not, and
-/// the result is an invisible icon.)
+/// The app icon, loaded from the executable's own icon resource, so the tray,
+/// taskbar and Explorer show the same picture and Windows picks the size that
+/// fits the taskbar scaling.
 fn create_icon() -> Result<HICON> {
-    use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, LR_DEFAULTCOLOR};
-
-    const S: usize = 32;
-    let mut pixels = vec![[0u8; 4]; S * S];
-
-    let mut set = |x: usize, y: usize| {
-        if x < S && y < S {
-            pixels[y * S + x] = [0xFF, 0xFF, 0xFF, 0xFF];
-        }
-    };
-
-    let margin = 3usize;
-    let arm = 11usize;
-    let thick = 3usize;
-    let far = S - margin;
-
-    for y in margin..far {
-        for x in margin..far {
-            let near_left = x < margin + arm;
-            let near_right = x >= far - arm;
-            let near_top = y < margin + arm;
-            let near_bottom = y >= far - arm;
-            let on_left = x < margin + thick;
-            let on_right = x >= far - thick;
-            let on_top = y < margin + thick;
-            let on_bottom = y >= far - thick;
-
-            let horizontal = (near_left || near_right) && (on_top || on_bottom);
-            let vertical = (on_left || on_right) && (near_top || near_bottom);
-            if horizontal || vertical {
-                set(x, y);
-            }
-        }
-    }
-
-    for y in 14..18 {
-        for x in 14..18 {
-            set(x, y);
-        }
-    }
-
-    // ICONIMAGE: BITMAPINFOHEADER, then the XOR bitmap bottom-up, then the
-    // 1bpp AND mask (all zero: fully opaque, alpha decides).
-    let mut data = Vec::with_capacity(40 + S * S * 4 + S * 4);
-    let push_u32 = |data: &mut Vec<u8>, v: u32| data.extend_from_slice(&v.to_le_bytes());
-    let push_i32 = |data: &mut Vec<u8>, v: i32| data.extend_from_slice(&v.to_le_bytes());
-
-    push_u32(&mut data, 40);
-    push_i32(&mut data, S as i32);
-    push_i32(&mut data, (S * 2) as i32);
-    data.extend_from_slice(&1u16.to_le_bytes());
-    data.extend_from_slice(&32u16.to_le_bytes());
-    push_u32(&mut data, 0);
-    push_u32(&mut data, (S * S * 4) as u32);
-    push_i32(&mut data, 0);
-    push_i32(&mut data, 0);
-    push_u32(&mut data, 0);
-    push_u32(&mut data, 0);
-
-    for y in (0..S).rev() {
-        for x in 0..S {
-            data.extend_from_slice(&pixels[y * S + x]);
-        }
-    }
-    data.extend(std::iter::repeat_n(0u8, S * 4));
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
     unsafe {
-        CreateIconFromResourceEx(&data, true, 0x0003_0000, S as i32, S as i32, LR_DEFAULTCOLOR)
+        let module = GetModuleHandleW(None)?;
+        let cx = GetSystemMetrics(SM_CXSMICON);
+        let cy = GetSystemMetrics(SM_CYSMICON);
+        let handle = LoadImageW(
+            Some(module.into()),
+            PCWSTR(1 as *const u16),
+            IMAGE_ICON,
+            cx,
+            cy,
+            LR_DEFAULTCOLOR,
+        )?;
+        Ok(HICON(handle.0))
     }
 }

@@ -42,6 +42,8 @@ pub fn glyph(name: &str) -> Option<char> {
     "arrow-up-right" => 0xE04D,
     "square" => 0xE167,
     "undo-2" => 0xE2A1,
+    "type" => 0xE198,
+    "grid-2x2" => 0xE4FF,
         _ => return None,
     };
     char::from_u32(cp)
@@ -81,4 +83,6 @@ pub const NAMES: &[&str] = &[
     "arrow-up-right",
     "square",
     "undo-2",
+    "type",
+    "grid-2x2",
 ];

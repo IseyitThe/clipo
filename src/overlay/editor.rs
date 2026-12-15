@@ -18,6 +18,9 @@ pub enum Tool {
     Pen,
     Arrow,
     Rect,
+    Text,
+    /// Mosaic: blocks of averaged pixels, hiding whatever is under them.
+    Blur,
 }
 
 /// Red first, and the default.
@@ -38,6 +41,8 @@ pub struct Shape {
     /// Points in virtual-desktop pixels, so moving or resizing the area keeps
     /// the drawing where it was put.
     pub points: Vec<(i32, i32)>,
+    /// The typed string for `Tool::Text`, empty for every other tool.
+    pub text: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -95,8 +100,8 @@ pub struct Editor {
     pub space: bool,
     /// The tick was pressed: accept on release, like a normal button.
     pub confirm_armed: bool,
-    /// Hover fade per toolbar item: 3 tools, 5 colours, confirm.
-    pub hover: [f32; 9],
+    /// Hover fade per toolbar item: 5 tools, 5 colours, confirm.
+    pub hover: [f32; 11],
     pub hover_target: Option<usize>,
     pub hover_tick: Instant,
 }
@@ -146,7 +151,7 @@ impl Editor {
             grab_start: (0, 0),
             space: false,
             confirm_armed: false,
-            hover: [0.0; 9],
+            hover: [0.0; 11],
             hover_target: None,
             hover_tick: Instant::now(),
         };
@@ -322,7 +327,50 @@ impl Editor {
             tool: self.tool,
             color: self.color,
             points: vec![point],
+            text: String::new(),
         });
+    }
+
+    /// Start a text box at a virtual-desktop point. Typed characters go into
+    /// `current` until committed with Enter or a click elsewhere.
+    pub fn begin_text(&mut self, x: i32, y: i32) {
+        let point = self.clamp_point(x, y);
+        self.current = Some(Shape {
+            tool: Tool::Text,
+            color: self.color,
+            points: vec![point],
+            text: String::new(),
+        });
+    }
+
+    /// True while a text box is being typed into.
+    pub fn typing(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|shape| shape.tool == Tool::Text)
+    }
+
+    pub fn text_char(&mut self, c: char) {
+        if let Some(shape) = self.current.as_mut() {
+            if shape.tool == Tool::Text {
+                shape.text.push(c);
+            }
+        }
+    }
+
+    pub fn text_backspace(&mut self) {
+        if let Some(shape) = self.current.as_mut() {
+            if shape.tool == Tool::Text {
+                shape.text.pop();
+            }
+        }
+    }
+
+    /// Throw away the text box being typed without leaving the editor.
+    pub fn discard_text(&mut self) {
+        if self.typing() {
+            self.current = None;
+        }
     }
 
     /// Extend the shape being dragged.
@@ -360,6 +408,7 @@ impl Editor {
                 .iter()
                 .map(|(x, y)| (x - self.origin.0, y - self.origin.1))
                 .collect(),
+            text: shape.text.clone(),
         }
     }
 
@@ -377,6 +426,7 @@ impl Editor {
         };
         let real = match shape.tool {
             Tool::Pen => shape.points.len() > 1,
+            Tool::Text => !shape.text.is_empty(),
             _ => shape.points.len() == 2,
         };
         if !real {
@@ -464,60 +514,189 @@ impl Editor {
 }
 /// Draw one shape into a surface, in canvas-local coordinates.
 pub fn draw_shape(surface: &Surface, shape: &Shape, width: f32) {
-    if shape.points.len() < 2 {
+    if shape.points.is_empty() {
         return;
     }
-    let points: Vec<(f32, f32)> = shape
-        .points
-        .iter()
-        .map(|(x, y)| (*x as f32, *y as f32))
-        .collect();
 
     match shape.tool {
-        Tool::Pen => surface.stroke(&points, width, shape.color),
-        Tool::Arrow => {
-            let (x0, y0) = points[0];
-            let (x1, y1) = points[1];
-            let (dx, dy) = (x1 - x0, y1 - y0);
-            let length = (dx * dx + dy * dy).sqrt().max(1.0);
-            let (ux, uy) = (dx / length, dy / length);
-            let (px, py) = (-uy, ux);
-
-            // An open head: two equal barbs meeting at the tip. The shaft stops
-            // a hair short so the point stays one clean corner.
-            let head = (width * 5.0).max(16.0).min(length * 0.8);
-            let (sin, cos) = 38.0_f32.to_radians().sin_cos();
-            let shaft_end = (x1 - ux * width * 0.4, y1 - uy * width * 0.4);
-            surface.stroke(&[(x0, y0), shaft_end], width, shape.color);
-            for side in [1.0_f32, -1.0] {
-                let bx = x1 - ux * head * cos + px * head * sin * side;
-                let by = y1 - uy * head * cos + py * head * sin * side;
-                surface.stroke(&[(x1, y1), (bx, by)], width, shape.color);
+        Tool::Text => {
+            if shape.text.is_empty() {
+                return;
             }
+            let (x, y) = shape.points[0];
+            with_text_font(width, |font| {
+                let px = text_px(width);
+                font.draw(
+                    surface.hdc,
+                    &shape.text,
+                    RECT {
+                        left: x,
+                        top: y,
+                        right: surface.width,
+                        bottom: y + (px as f32 * 1.6) as i32,
+                    },
+                    shape.color,
+                    false,
+                );
+            });
         }
-        Tool::Rect => {
-            let (x0, y0) = points[0];
-            let (x1, y1) = points[1];
-            let (left, top) = (x0.min(x1), y0.min(y1));
-            let (right, bottom) = (x0.max(x1), y0.max(y1));
-            surface.stroke(
-                &[
-                    (left, top),
-                    (right, top),
-                    (right, bottom),
-                    (left, bottom),
-                    (left, top),
-                ],
-                width,
-                shape.color,
+        Tool::Blur => {
+            if shape.points.len() < 2 {
+                return;
+            }
+            let (x0, y0) = shape.points[0];
+            let (x1, y1) = shape.points[1];
+            let block = ((width * 3.4).round() as i32).max(4);
+            pixelate(
+                surface,
+                x0.min(x1),
+                y0.min(y1),
+                x0.max(x1),
+                y0.max(y1),
+                block,
             );
+        }
+        _ => {
+            if shape.points.len() < 2 {
+                return;
+            }
+            let points: Vec<(f32, f32)> = shape
+                .points
+                .iter()
+                .map(|(x, y)| (*x as f32, *y as f32))
+                .collect();
+
+            match shape.tool {
+                Tool::Pen => surface.stroke(&points, width, shape.color),
+                Tool::Arrow => {
+                    let (x0, y0) = points[0];
+                    let (x1, y1) = points[1];
+                    let (dx, dy) = (x1 - x0, y1 - y0);
+                    let length = (dx * dx + dy * dy).sqrt().max(1.0);
+                    let (ux, uy) = (dx / length, dy / length);
+                    let (px, py) = (-uy, ux);
+
+                    // An open head: two equal barbs meeting at the tip. The
+                    // shaft stops a hair short so the point is one clean corner.
+                    let head = (width * 5.0).max(16.0).min(length * 0.8);
+                    let (sin, cos) = 38.0_f32.to_radians().sin_cos();
+                    let shaft_end = (x1 - ux * width * 0.4, y1 - uy * width * 0.4);
+                    surface.stroke(&[(x0, y0), shaft_end], width, shape.color);
+                    for side in [1.0_f32, -1.0] {
+                        let bx = x1 - ux * head * cos + px * head * sin * side;
+                        let by = y1 - uy * head * cos + py * head * sin * side;
+                        surface.stroke(&[(x1, y1), (bx, by)], width, shape.color);
+                    }
+                }
+                Tool::Rect => {
+                    let (x0, y0) = points[0];
+                    let (x1, y1) = points[1];
+                    let (left, top) = (x0.min(x1), y0.min(y1));
+                    let (right, bottom) = (x0.max(x1), y0.max(y1));
+                    surface.stroke(
+                        &[
+                            (left, top),
+                            (right, top),
+                            (right, bottom),
+                            (left, bottom),
+                            (left, top),
+                        ],
+                        width,
+                        shape.color,
+                    );
+                }
+                Tool::Text | Tool::Blur => {}
+            }
         }
     }
 }
+
+/// Text size in pixels for a stroke width (width is 3 x scale).
+fn text_px(width: f32) -> i32 {
+    ((width / 3.0) * 18.0).round().max(10.0) as i32
+}
+
+thread_local! {
+    /// One GDI font for text shapes, rebuilt when the size changes.
+    static TEXT_FONT: std::cell::RefCell<Option<(i32, gdi::Text)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` with a font sized for the current scale.
+pub fn with_text_font<R>(width: f32, f: impl FnOnce(&gdi::Text) -> R) -> Option<R> {
+    let px = text_px(width);
+    TEXT_FONT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let needs_new = !matches!(slot.as_ref(), Some((size, _)) if *size == px);
+        if needs_new {
+            *slot = gdi::Text::new(px, false).map(|font| (px, font));
+        }
+        slot.as_ref().map(|(_, font)| f(font))
+    })
+}
+
+/// Replace an area with blocks of its average colour, so what is under it
+/// cannot be read. Blocks are aligned to the area's own top-left corner.
+fn pixelate(surface: &Surface, left: i32, top: i32, right: i32, bottom: i32, block: i32) {
+    if surface.bgra.is_null() || block < 1 {
+        return;
+    }
+    let stride = surface.width as usize * 4;
+    let l = left.max(0);
+    let t = top.max(0);
+    let r = right.min(surface.width);
+    let b = bottom.min(surface.height);
+    if r <= l || b <= t {
+        return;
+    }
+    let mut y = t;
+    while y < b {
+        let ye = (y + block).min(b);
+        let mut x = l;
+        while x < r {
+            let xe = (x + block).min(r);
+            let mut sb = 0u64;
+            let mut sg = 0u64;
+            let mut sr = 0u64;
+            let mut count = 0u64;
+            for yy in y..ye {
+                for xx in x..xe {
+                    let offset = yy as usize * stride + xx as usize * 4;
+                    unsafe {
+                        let p = surface.bgra.add(offset);
+                        sb += *p as u64;
+                        sg += *p.add(1) as u64;
+                        sr += *p.add(2) as u64;
+                    }
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                let (ab, ag, ar) = ((sb / count) as u8, (sg / count) as u8, (sr / count) as u8);
+                for yy in y..ye {
+                    for xx in x..xe {
+                        let offset = yy as usize * stride + xx as usize * 4;
+                        unsafe {
+                            let p = surface.bgra.add(offset);
+                            *p = ab;
+                            *p.add(1) = ag;
+                            *p.add(2) = ar;
+                        }
+                    }
+                }
+            }
+            x = xe;
+        }
+        y = ye;
+    }
+}
+/// Toolbar order, left to right or top to bottom.
+const TOOL_ORDER: [Tool; 5] = [Tool::Pen, Tool::Arrow, Tool::Rect, Tool::Text, Tool::Blur];
+
 /// Where the toolbar sits and what is inside it.
 pub struct Layout {
     pub bar: RECT,
-    pub tools: [(Tool, RECT); 3],
+    pub tools: [(Tool, RECT); 5],
     pub colors: [RECT; 5],
     pub confirm: RECT,
     /// No side of the selection has room for the bar. The editor is skipped
@@ -537,11 +716,11 @@ pub fn layout(selection: RectI, scale: f32, monitor: RectI) -> Layout {
     let spacing = px(10.0);
 
     // Horizontal bar: tools, colours, confirm in one row.
-    let h_width = pad * 2 + button * 4 + gap * 2 + section * 2 + dot * 5 + dot_gap * 4;
+    let h_width = pad * 2 + button * 6 + gap * 4 + section * 2 + dot * 5 + dot_gap * 4;
     let h_height = pad * 2 + button;
     // Vertical bar: one column, used beside the selection.
     let v_width = pad * 2 + button;
-    let v_height = pad * 2 + button * 4 + gap * 2 + section * 2 + dot * 5 + dot_gap * 4;
+    let v_height = pad * 2 + button * 6 + gap * 4 + section * 2 + dot * 5 + dot_gap * 4;
 
     let centered_left = |width: i32| {
         let low = monitor.x + px(4.0);
@@ -609,13 +788,13 @@ pub fn layout(selection: RectI, scale: f32, monitor: RectI) -> Layout {
         bottom: top + height,
     };
 
-    let mut tools = [(Tool::Pen, RECT::default()); 3];
+    let mut tools = [(Tool::Pen, RECT::default()); 5];
     let mut colors = [RECT::default(); 5];
     let confirm;
 
     if vertical {
         let mut y = top + pad;
-        for (slot, tool) in tools.iter_mut().zip([Tool::Pen, Tool::Arrow, Tool::Rect]) {
+        for (slot, tool) in tools.iter_mut().zip(TOOL_ORDER) {
             *slot = (
                 tool,
                 RECT {
@@ -650,7 +829,7 @@ pub fn layout(selection: RectI, scale: f32, monitor: RectI) -> Layout {
     } else {
         let row = top + pad;
         let mut x = left + pad;
-        for (slot, tool) in tools.iter_mut().zip([Tool::Pen, Tool::Arrow, Tool::Rect]) {
+        for (slot, tool) in tools.iter_mut().zip(TOOL_ORDER) {
             *slot = (
                 tool,
                 RECT {
@@ -723,7 +902,7 @@ pub fn pointer_over(layout: &Layout, x: i32, y: i32) -> bool {
     inside(&layout.bar)
 }
 
-/// Toolbar item under the pointer: 0..2 tools, 3..7 colours, 8 confirm.
+/// Toolbar item under the pointer: 0..4 tools, 5..9 colours, 10 confirm.
 pub fn item_at(layout: &Layout, x: i32, y: i32) -> Option<usize> {
     let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
     for (i, (_, rect)) in layout.tools.iter().enumerate() {
@@ -733,11 +912,11 @@ pub fn item_at(layout: &Layout, x: i32, y: i32) -> Option<usize> {
     }
     for (i, rect) in layout.colors.iter().enumerate() {
         if inside(rect) {
-            return Some(3 + i);
+            return Some(5 + i);
         }
     }
     if inside(&layout.confirm) {
-        return Some(8);
+        return Some(10);
     }
     None
 }
@@ -760,7 +939,7 @@ pub fn draw_toolbar(
     layout: &Layout,
     tool: Tool,
     color: u32,
-    hover: &[f32; 9],
+    hover: &[f32; 11],
     icon: &gdi::Text,
 ) {
     const BAR: u32 = 0x00_1A_1A_1F;
@@ -775,6 +954,8 @@ pub fn draw_toolbar(
         Tool::Pen => "pencil",
         Tool::Arrow => "arrow-up-right",
         Tool::Rect => "square",
+        Tool::Text => "type",
+        Tool::Blur => "grid-2x2",
     };
 
     // A full pill: radius is half the shorter side, whichever way the bar runs.
@@ -825,7 +1006,7 @@ pub fn draw_toolbar(
     }
 
     for (i, (rect, swatch)) in layout.colors.iter().zip(PALETTE).enumerate() {
-        let h = hover[3 + i];
+        let h = hover[5 + i];
         let cycle = (rect.right - rect.left) as f32;
         if h > 0.01 {
             // A soft halo that fades in around the swatch.
@@ -850,7 +1031,7 @@ pub fn draw_toolbar(
         surface.fill_round_aa(*rect, swatch, cycle / 2.0);
     }
 
-    let confirm_hover = hover[8];
+    let confirm_hover = hover[10];
     if confirm_hover > 0.01 {
         let r = (layout.confirm.right - layout.confirm.left) as f32 / 2.0;
         surface.fill_round_aa(

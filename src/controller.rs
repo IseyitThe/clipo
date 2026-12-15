@@ -103,6 +103,9 @@ pub fn run() -> Result<()> {
         let bindings = bindings_for(&settings);
 
         state::init(hwnd, settings, history);
+        // Remove saved screenshots past the retention period before the tray
+        // comes up.
+        crate::retention::sweep();
 
         let tray = match Tray::new(hwnd, "clipo") {
             Ok(tray) => {

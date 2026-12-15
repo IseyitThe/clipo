@@ -51,6 +51,9 @@ serde_json = "1"
 png = "0.18"
 dirs = "7"
 
+[build-dependencies]
+embed-resource = "2"
+
 [profile.release]
 opt-level = "s"
 lto = true

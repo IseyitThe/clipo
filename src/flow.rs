@@ -99,6 +99,9 @@ pub fn deliver(frame: &Frame, _tag: &str) {
                 }
                 storage::save_history(&s.history);
             });
+            // Auto retention runs right after a save, so the folder never
+            // keeps more than the configured number of days.
+            crate::retention::sweep();
             let _ = name;
             saved_path = Some(path);
         }

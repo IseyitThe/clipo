@@ -82,6 +82,10 @@ pub struct Settings {
     pub image_format: ImageFormat,
     pub jpeg_quality: u8,
     pub include_cursor: bool,
+    /// Delete screenshots clipo saved itself once they are older than
+    /// `retention_days`.
+    pub auto_delete: bool,
+    pub retention_days: u32,
 
     pub play_sound: bool,
     /// Shutter click loudness, 0..=100.
@@ -108,6 +112,8 @@ impl Default for Settings {
             image_format: ImageFormat::Png,
             jpeg_quality: 92,
             include_cursor: true,
+            auto_delete: false,
+            retention_days: 30,
 
             play_sound: true,
             sound_volume: 25,
