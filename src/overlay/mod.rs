@@ -396,11 +396,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let moved = session.cursor != (x, y);
                     session.cursor = (x, y);
 
-                    let Session {
-                        editor,
-                        monitors,
-                        ..
-                    } = session;
+                    let Session { editor, .. } = session;
                     if let Some(ed) = editor.as_mut() {
                         if ed.current.is_some() {
                             ed.drag(x, y);
@@ -426,21 +422,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 dirty = Some(grow_rect(union_rect(before, after), margin));
                             }
                             return;
-                        }
-                        // A folded toolbar opens while the pointer is on its
-                        // handle and folds again once the pointer leaves it.
-                        let monitor = editor::monitor_for(
-                            monitors,
-                            ed.origin.0 + ed.size.0 / 2,
-                            ed.origin.1 + ed.size.1 / 2,
-                        );
-                        let layout = editor::layout(ed.rect(), ed.scale, monitor);
-                        if layout.collapsed {
-                            let over = editor::pointer_over(&layout, ed.expanded, x, y);
-                            if over != ed.expanded {
-                                ed.expanded = over;
-                                redraw_all = true;
-                            }
                         }
                         return;
                     }
@@ -472,15 +453,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             ed.origin.1 + ed.size.1 / 2,
                         );
                         let layout = editor::layout(ed.rect(), ed.scale, monitor);
-                        match editor::hit_test(&layout, ed.expanded, x, y) {
+                        match editor::hit_test(&layout, x, y) {
                             Some(editor::ToolbarHit::Tool(tool)) => ed.tool = tool,
                             Some(editor::ToolbarHit::Color(color)) => ed.color = color,
                             Some(editor::ToolbarHit::Confirm) => confirm = true,
-                            Some(editor::ToolbarHit::Expand) => ed.expanded = true,
                             None => {
                                 // Clicks on the bar's own padding do nothing
                                 // rather than start a shape under it.
-                                if !editor::pointer_over(&layout, ed.expanded, x, y) {
+                                if !editor::pointer_over(&layout, x, y) {
                                     if ed.space {
                                         // Space turns the area into a move handle.
                                         if ed.inside_or_near(x, y) {
@@ -545,13 +525,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 });
 
                 if let Some(rect) = start {
+                    let mut deliver: Option<RectI> = None;
                     SESSION.with(|cell| {
                         if let Some(session) = cell.borrow_mut().as_mut() {
-                            let editor = editor::Editor::new(rect, &session.monitors, &session.frames);
-                            session.editor = editor;
+                            let cx = rect.x + rect.w / 2;
+                            let cy = rect.y + rect.h / 2;
+                            let monitor = editor::monitor_for(&session.monitors, cx, cy);
+                            let scale = editor::scale_at(&session.monitors, cx, cy);
+                            let layout = editor::layout(rect, scale, monitor);
+                            if layout.collapsed {
+                                // No room for the toolbar on any side: no
+                                // editor, the crop is taken as it is.
+                                deliver = Some(rect);
+                            } else {
+                                session.editor =
+                                    editor::Editor::new(rect, &session.monitors, &session.frames);
+                            }
                         }
                     });
-                    invalidate_all();
+                    if let Some(rect) = deliver {
+                        finish(Some(rect));
+                    } else {
+                        invalidate_all();
+                    }
                 } else if redraw {
                     invalidate_all();
                 }
@@ -619,6 +615,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 ed.space = true;
                             }
                         });
+                        refresh_cursor();
                     }
                     _ => {}
                 }
@@ -635,76 +632,80 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             ed.space = false;
                         }
                     });
+                    refresh_cursor();
                 }
                 LRESULT(0)
             }
             WM_SETCURSOR => {
-                // A hand over the toolbar, a pencil for the pen, resize arrows
-                // on the border, a four-way arrow while Space is held, and a
-                // crosshair otherwise.
-                //
-                // Ask Windows where the pointer really is: the shape must be
-                // right even before the first motion message arrives.
-                let (cx, cy) = cursor_pos();
-                // 0 none, 1 move-all, 2 vertical, 3 horizontal, 4 diag NW-SE,
-                // 5 diag NE-SW.
-                let (hand, pen, size_code) = SESSION.with(|cell| {
-                    let guard = cell.borrow();
-                    let Some(session) = guard.as_ref() else {
-                        return (false, false, 0);
-                    };
-                    let Some(ed) = session.editor.as_ref() else {
-                        return (false, false, 0);
-                    };
-                    let monitor = editor::monitor_for(
-                        &session.monitors,
-                        ed.origin.0 + ed.size.0 / 2,
-                        ed.origin.1 + ed.size.1 / 2,
-                    );
-                    let layout = editor::layout(ed.rect(), ed.scale, monitor);
-                    if editor::hit_test(&layout, ed.expanded, cx, cy).is_some() {
-                        return (true, false, 0);
-                    }
-                    if ed.space && ed.inside_or_near(cx, cy) {
-                        return (false, false, 1);
-                    }
-                    if let Some(handle) = ed.resize_hit(cx, cy) {
-                        let code = match handle {
-                            editor::Handle::N | editor::Handle::S => 2,
-                            editor::Handle::E | editor::Handle::W => 3,
-                            editor::Handle::NW | editor::Handle::SE => 4,
-                            editor::Handle::NE | editor::Handle::SW => 5,
-                        };
-                        return (false, false, code);
-                    }
-                    let pen = ed.tool == editor::Tool::Pen && ed.contains(cx, cy);
-                    (false, pen, 0)
-                });
-                if hand {
-                    if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
-                        let _ = SetCursor(Some(cursor));
-                    }
-                } else if pen {
-                    if let Some(cursor) = gdi::pen_cursor() {
-                        let _ = SetCursor(Some(cursor));
-                    }
-                } else if size_code != 0 {
-                    let id = match size_code {
-                        1 => IDC_SIZEALL,
-                        2 => IDC_SIZENS,
-                        3 => IDC_SIZEWE,
-                        4 => IDC_SIZENWSE,
-                        _ => IDC_SIZENESW,
-                    };
-                    if let Ok(cursor) = LoadCursorW(None, id) {
-                        let _ = SetCursor(Some(cursor));
-                    }
-                } else if let Ok(cursor) = LoadCursorW(None, IDC_CROSS) {
-                    let _ = SetCursor(Some(cursor));
-                }
+                refresh_cursor();
                 LRESULT(1)
+            }            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// Pick the cursor for what is under the pointer right now and set it. Called
+/// for cursor messages and for Space down/up, so the shape changes without
+/// needing a mouse move first.
+fn refresh_cursor() {
+    // Ask Windows where the pointer really is: the shape must be right even
+    // before the first motion message arrives.
+    let (cx, cy) = cursor_pos();
+    // 0 none, 1 move-all, 2 vertical, 3 horizontal, 4 diag NW-SE, 5 diag NE-SW.
+    let (hand, pen, size_code) = SESSION.with(|cell| {
+        let guard = cell.borrow();
+        let Some(session) = guard.as_ref() else {
+            return (false, false, 0);
+        };
+        let Some(ed) = session.editor.as_ref() else {
+            return (false, false, 0);
+        };
+        let monitor = editor::monitor_for(
+            &session.monitors,
+            ed.origin.0 + ed.size.0 / 2,
+            ed.origin.1 + ed.size.1 / 2,
+        );
+        let layout = editor::layout(ed.rect(), ed.scale, monitor);
+        if editor::hit_test(&layout, cx, cy).is_some() {
+            return (true, false, 0);
+        }
+        if ed.space && ed.inside_or_near(cx, cy) {
+            return (false, false, 1);
+        }
+        if let Some(handle) = ed.resize_hit(cx, cy) {
+            let code = match handle {
+                editor::Handle::N | editor::Handle::S => 2,
+                editor::Handle::E | editor::Handle::W => 3,
+                editor::Handle::NW | editor::Handle::SE => 4,
+                editor::Handle::NE | editor::Handle::SW => 5,
+            };
+            return (false, false, code);
+        }
+        let pen = ed.tool == editor::Tool::Pen && ed.contains(cx, cy);
+        (false, pen, 0)
+    });
+    unsafe {
+        if hand {
+            if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
+                let _ = SetCursor(Some(cursor));
             }
-            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        } else if pen {
+            if let Some(cursor) = gdi::pen_cursor() {
+                let _ = SetCursor(Some(cursor));
+            }
+        } else if size_code != 0 {
+            let id = match size_code {
+                1 => IDC_SIZEALL,
+                2 => IDC_SIZENS,
+                3 => IDC_SIZEWE,
+                4 => IDC_SIZENWSE,
+                _ => IDC_SIZENESW,
+            };
+            if let Ok(cursor) = LoadCursorW(None, id) {
+                let _ = SetCursor(Some(cursor));
+            }
+        } else if let Ok(cursor) = LoadCursorW(None, IDC_CROSS) {
+            let _ = SetCursor(Some(cursor));
         }
     }
 }
@@ -961,34 +962,28 @@ fn paint_editor(
         ed.origin.1 + ch / 2,
     );
     let layout = editor::layout(ed.rect(), ed.scale, monitor);
-    // A folded toolbar only needs its handle on screen.
-    let shown = if layout.collapsed && !ed.expanded {
-        layout.handle
-    } else {
-        layout.bar
+    // The toolbar in window coordinates. Every window it touches draws its
+    // part, so a bar sitting across two monitors is not lost.
+    let dx = -win.origin.0;
+    let dy = -win.origin.1;
+    let shifted = editor::Layout {
+        bar: shift_rect(layout.bar, dx, dy),
+        tools: layout
+            .tools
+            .map(|(tool, r)| (tool, shift_rect(r, dx, dy))),
+        colors: layout.colors.map(|r| shift_rect(r, dx, dy)),
+        confirm: shift_rect(layout.confirm, dx, dy),
+        collapsed: layout.collapsed,
     };
-    let in_window = shown.left >= win.origin.0
-        && shown.top >= win.origin.1
-        && shown.right <= win.origin.0 + w
-        && shown.bottom <= win.origin.1 + h;
-    if in_window {
-        let dx = -win.origin.0;
-        let dy = -win.origin.1;
-        let shifted = editor::Layout {
-            bar: shift_rect(layout.bar, dx, dy),
-            tools: layout
-                .tools
-                .map(|(tool, r)| (tool, shift_rect(r, dx, dy))),
-            colors: layout.colors.map(|r| shift_rect(r, dx, dy)),
-            confirm: shift_rect(layout.confirm, dx, dy),
-            collapsed: layout.collapsed,
-            handle: shift_rect(layout.handle, dx, dy),
-        };
+    let overlaps = shifted.bar.right > 0
+        && shifted.bar.bottom > 0
+        && shifted.bar.left < w
+        && shifted.bar.top < h;
+    if overlaps {
         editor::draw_toolbar(
             &win.back,
             dc,
             &shifted,
-            ed.expanded,
             ed.tool,
             ed.color,
             &session.hint_icon,
