@@ -33,7 +33,42 @@ pub const PALETTE: [u32; 5] = [
 pub struct Shape {
     pub tool: Tool,
     pub color: u32,
+    /// Points in virtual-desktop pixels, so moving or resizing the area keeps
+    /// the drawing where it was put.
     pub points: Vec<(i32, i32)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Handle {
+    N,
+    S,
+    E,
+    W,
+    NE,
+    NW,
+    SE,
+    SW,
+}
+
+impl Handle {
+    fn west(self) -> bool {
+        matches!(self, Handle::W | Handle::NW | Handle::SW)
+    }
+    fn east(self) -> bool {
+        matches!(self, Handle::E | Handle::NE | Handle::SE)
+    }
+    fn north(self) -> bool {
+        matches!(self, Handle::N | Handle::NE | Handle::NW)
+    }
+    fn south(self) -> bool {
+        matches!(self, Handle::S | Handle::SE | Handle::SW)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Grab {
+    Resize(Handle),
+    Move,
 }
 
 pub struct Editor {
@@ -51,6 +86,30 @@ pub struct Editor {
     pub scale: f32,
     /// Whether the folded toolbar is open while the pointer is on it.
     pub expanded: bool,
+    /// The whole virtual desktop: the area can never leave it.
+    bounds: RectI,
+    pub grab: Option<Grab>,
+    grab_rect: RectI,
+    grab_start: (i32, i32),
+    /// True while Space is held: dragging inside moves the area.
+    pub space: bool,
+}
+
+fn desktop_bounds(monitors: &[Monitor], fallback: RectI) -> RectI {
+    let mut bounds = fallback;
+    for m in monitors {
+        let x = bounds.x.min(m.rect.x);
+        let y = bounds.y.min(m.rect.y);
+        let right = bounds.right().max(m.rect.right());
+        let bottom = bounds.bottom().max(m.rect.bottom());
+        bounds = RectI {
+            x,
+            y,
+            w: right - x,
+            h: bottom - y,
+        };
+    }
+    bounds
 }
 
 impl Editor {
@@ -73,6 +132,11 @@ impl Editor {
             current: None,
             scale,
             expanded: false,
+            bounds: desktop_bounds(monitors, rect),
+            grab: None,
+            grab_rect: rect,
+            grab_start: (0, 0),
+            space: false,
         })
     }
 
@@ -89,6 +153,11 @@ impl Editor {
         3.0 * self.scale
     }
 
+    /// How close to the border the pointer counts as a resize handle.
+    pub fn band(&self) -> i32 {
+        (7.0 * self.scale).round().max(5.0) as i32
+    }
+
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.origin.0
             && y >= self.origin.1
@@ -96,9 +165,126 @@ impl Editor {
             && y < self.origin.1 + self.size.1
     }
 
+    /// Inside the area or on its border, where Space-drag can pick it up.
+    pub fn inside_or_near(&self, x: i32, y: i32) -> bool {
+        let b = self.band();
+        x >= self.origin.0 - b
+            && y >= self.origin.1 - b
+            && x <= self.origin.0 + self.size.0 + b
+            && y <= self.origin.1 + self.size.1 + b
+    }
+
+    /// Which resize handle the pointer is on, if any.
+    pub fn resize_hit(&self, x: i32, y: i32) -> Option<Handle> {
+        if !self.inside_or_near(x, y) {
+            return None;
+        }
+        let r = self.rect();
+        let b = self.band();
+        let near_l = (x - r.x).abs() <= b;
+        let near_r = (x - r.right()).abs() <= b;
+        let near_t = (y - r.y).abs() <= b;
+        let near_b = (y - r.bottom()).abs() <= b;
+        match (near_l, near_r, near_t, near_b) {
+            (true, _, true, _) => Some(Handle::NW),
+            (_, true, true, _) => Some(Handle::NE),
+            (true, _, _, true) => Some(Handle::SW),
+            (_, true, _, true) => Some(Handle::SE),
+            (true, _, _, _) => Some(Handle::W),
+            (_, true, _, _) => Some(Handle::E),
+            (_, _, true, _) => Some(Handle::N),
+            (_, _, _, true) => Some(Handle::S),
+            _ => None,
+        }
+    }
+
+    pub fn start_resize(&mut self, handle: Handle, x: i32, y: i32) {
+        self.grab = Some(Grab::Resize(handle));
+        self.grab_rect = self.rect();
+        self.grab_start = (x, y);
+    }
+
+    pub fn start_move(&mut self, x: i32, y: i32) {
+        self.grab = Some(Grab::Move);
+        self.grab_rect = self.rect();
+        self.grab_start = (x, y);
+    }
+
+    pub fn end_grab(&mut self) {
+        self.grab = None;
+    }
+
+    /// Follow the pointer while moving or resizing. Rebuilds the canvas from
+    /// the original captured frames so new pixels are the real screen.
+    pub fn update_grab(&mut self, x: i32, y: i32, monitors: &[Monitor], frames: &[Frame]) -> bool {
+        let Some(grab) = self.grab else {
+            return false;
+        };
+        let dx = x - self.grab_start.0;
+        let dy = y - self.grab_start.1;
+        let mut r = self.grab_rect;
+
+        match grab {
+            Grab::Move => {
+                r.x = (r.x + dx).clamp(self.bounds.x, (self.bounds.right() - r.w).max(self.bounds.x));
+                r.y = (r.y + dy).clamp(self.bounds.y, (self.bounds.bottom() - r.h).max(self.bounds.y));
+            }
+            Grab::Resize(handle) => {
+                let min = (24.0 * self.scale).round() as i32;
+                if handle.west() {
+                    let nx = (r.x + dx).clamp(self.bounds.x, r.right() - min);
+                    r.w = r.right() - nx;
+                    r.x = nx;
+                }
+                if handle.east() {
+                    let nr = (r.right() + dx)
+                        .min(self.bounds.right())
+                        .max(r.x + min);
+                    r.w = nr - r.x;
+                }
+                if handle.north() {
+                    let ny = (r.y + dy).clamp(self.bounds.y, r.bottom() - min);
+                    r.h = r.bottom() - ny;
+                    r.y = ny;
+                }
+                if handle.south() {
+                    let nb = (r.bottom() + dy)
+                        .min(self.bounds.bottom())
+                        .max(r.y + min);
+                    r.h = nb - r.y;
+                }
+            }
+        }
+
+        if r == self.rect() {
+            return false;
+        }
+        self.rebuild(r, monitors, frames)
+    }
+
+    /// Replace the area with a new rectangle: fresh pixels from the capture,
+    /// then every shape drawn again at its place on the screen.
+    pub fn rebuild(&mut self, rect: RectI, monitors: &[Monitor], frames: &[Frame]) -> bool {
+        if rect.w < 1 || rect.h < 1 {
+            return false;
+        }
+        let Some(source) = capture::stitch(&rect, monitors, frames) else {
+            return false;
+        };
+        let Some(canvas) = Surface::from_frame(&source, None) else {
+            return false;
+        };
+        self.source = source;
+        self.canvas = canvas;
+        self.origin = (rect.x, rect.y);
+        self.size = (rect.w, rect.h);
+        self.redraw();
+        true
+    }
+
     /// Start a shape at a virtual-desktop point.
     pub fn begin(&mut self, x: i32, y: i32) {
-        let point = self.local(x, y);
+        let point = self.clamp_point(x, y);
         self.current = Some(Shape {
             tool: self.tool,
             color: self.color,
@@ -108,7 +294,7 @@ impl Editor {
 
     /// Extend the shape being dragged.
     pub fn drag(&mut self, x: i32, y: i32) {
-        let point = self.local(x, y);
+        let point = self.clamp_point(x, y);
         if let Some(shape) = self.current.as_mut() {
             match shape.tool {
                 // Freehand keeps every point.
@@ -124,11 +310,31 @@ impl Editor {
         }
     }
 
-    fn local(&self, x: i32, y: i32) -> (i32, i32) {
+    fn clamp_point(&self, x: i32, y: i32) -> (i32, i32) {
         (
-            (x - self.origin.0).clamp(0, self.size.0),
-            (y - self.origin.1).clamp(0, self.size.1),
+            x.clamp(self.origin.0, self.origin.0 + self.size.0),
+            y.clamp(self.origin.1, self.origin.1 + self.size.1),
         )
+    }
+
+    /// The same shape in canvas pixels, for drawing.
+    fn local_shape(&self, shape: &Shape) -> Shape {
+        Shape {
+            tool: shape.tool,
+            color: shape.color,
+            points: shape
+                .points
+                .iter()
+                .map(|(x, y)| (x - self.origin.0, y - self.origin.1))
+                .collect(),
+        }
+    }
+
+    fn redraw(&self) {
+        let width = self.stroke_width();
+        for shape in &self.shapes {
+            draw_shape(&self.canvas, &self.local_shape(shape), width);
+        }
     }
 
     /// Bake the shape being dragged into the canvas.
@@ -143,31 +349,28 @@ impl Editor {
         if !real {
             return;
         }
-        draw_shape(&self.canvas, &shape, self.stroke_width());
+        draw_shape(&self.canvas, &self.local_shape(&shape), self.stroke_width());
         self.shapes.push(shape);
     }
 
     /// Forget the newest shape and repaint from the captured pixels.
     pub fn undo(&mut self) {
-        if self.shapes.pop().is_none() || !self.repaint() {
+        if self.shapes.pop().is_none() {
             return;
         }
+        self.restore();
     }
 
     /// Redraw the canvas from the source frame and every remaining shape.
-    fn repaint(&mut self) -> bool {
+    fn restore(&mut self) {
         let len = (self.size.0 * self.size.1 * 4) as usize;
         if self.source.bgra.len() < len || self.canvas.bgra.is_null() {
-            return false;
+            return;
         }
         unsafe {
             std::ptr::copy_nonoverlapping(self.source.bgra.as_ptr(), self.canvas.bgra, len);
         }
-        let width = self.stroke_width();
-        for shape in &self.shapes {
-            draw_shape(&self.canvas, shape, width);
-        }
-        true
+        self.redraw();
     }
 
     /// The annotated area, ready to copy and save.

@@ -321,18 +321,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     };
                     let moved = session.cursor != (x, y);
                     session.cursor = (x, y);
-                    if session.editor.as_mut().is_some_and(|ed| ed.current.is_some()) {
-                        if let Some(ed) = session.editor.as_mut() {
+
+                    let Session {
+                        editor,
+                        monitors,
+                        frames,
+                        ..
+                    } = session;
+                    if let Some(ed) = editor.as_mut() {
+                        if ed.current.is_some() {
                             ed.drag(x, y);
+                            return true;
                         }
-                        return true;
-                    }
-                    // A folded toolbar opens while the pointer is on its handle
-                    // and folds again once the pointer leaves the bar.
-                    let mut folded = false;
-                    if let Some(ed) = session.editor.as_mut() {
+                        if ed.grab.is_some() {
+                            let drew = ed.update_grab(x, y, monitors, frames);
+                            return drew || moved;
+                        }
+                        // A folded toolbar opens while the pointer is on its
+                        // handle and folds again once the pointer leaves it.
                         let monitor = editor::monitor_for(
-                            &session.monitors,
+                            monitors,
                             ed.origin.0 + ed.size.0 / 2,
                             ed.origin.1 + ed.size.1 / 2,
                         );
@@ -341,11 +349,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             let over = editor::pointer_over(&layout, ed.expanded, x, y);
                             if over != ed.expanded {
                                 ed.expanded = over;
-                                folded = true;
+                                return true;
                             }
                         }
                     }
-                    moved || folded
+                    moved
                 });
                 if changed {
                     invalidate_all();
@@ -377,10 +385,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             None => {
                                 // Clicks on the bar's own padding do nothing
                                 // rather than start a shape under it.
-                                if !editor::pointer_over(&layout, ed.expanded, x, y)
-                                    && ed.contains(x, y)
-                                {
-                                    ed.begin(x, y);
+                                if !editor::pointer_over(&layout, ed.expanded, x, y) {
+                                    if ed.space {
+                                        // Space turns the area into a move handle.
+                                        if ed.inside_or_near(x, y) {
+                                            ed.start_move(x, y);
+                                        }
+                                    } else if let Some(handle) = ed.resize_hit(x, y) {
+                                        ed.start_resize(handle, x, y);
+                                    } else if ed.contains(x, y) {
+                                        ed.begin(x, y);
+                                    }
                                 }
                             }
                         }
@@ -410,9 +425,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     session.cursor = (x, y);
                     session.dragging = false;
 
-                    // Editing: the release finishes the shape being drawn.
+                    // Editing: the release ends a move or resize, or finishes
+                    // the shape being drawn.
                     if let Some(ed) = session.editor.as_mut() {
-                        ed.commit();
+                        if ed.grab.is_some() {
+                            ed.end_grab();
+                        } else {
+                            ed.commit();
+                        }
                         redraw = true;
                         return;
                     }
@@ -493,23 +513,53 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         });
                         invalidate_all();
                     }
+                    0x20 => {
+                        // Space turns the pointer into a move handle.
+                        SESSION.with(|cell| {
+                            if let Some(ed) = cell
+                                .borrow_mut()
+                                .as_mut()
+                                .and_then(|s| s.editor.as_mut())
+                            {
+                                ed.space = true;
+                            }
+                        });
+                    }
                     _ => {}
                 }
                 LRESULT(0)
             }
+            WM_KEYUP => {
+                if wparam.0 == 0x20 {
+                    SESSION.with(|cell| {
+                        if let Some(ed) = cell
+                            .borrow_mut()
+                            .as_mut()
+                            .and_then(|s| s.editor.as_mut())
+                        {
+                            ed.space = false;
+                        }
+                    });
+                }
+                LRESULT(0)
+            }
             WM_SETCURSOR => {
-                // A hand over the toolbar, a pencil for the pen, a crosshair
-                // otherwise.
+                // A hand over the toolbar, a pencil for the pen, resize arrows
+                // on the border, a four-way arrow while Space is held, and a
+                // crosshair otherwise.
+                //
                 // Ask Windows where the pointer really is: the shape must be
                 // right even before the first motion message arrives.
                 let (cx, cy) = cursor_pos();
-                let (hand, pen) = SESSION.with(|cell| {
+                // 0 none, 1 move-all, 2 vertical, 3 horizontal, 4 diag NW-SE,
+                // 5 diag NE-SW.
+                let (hand, pen, size_code) = SESSION.with(|cell| {
                     let guard = cell.borrow();
                     let Some(session) = guard.as_ref() else {
-                        return (false, false);
+                        return (false, false, 0);
                     };
                     let Some(ed) = session.editor.as_ref() else {
-                        return (false, false);
+                        return (false, false, 0);
                     };
                     let monitor = editor::monitor_for(
                         &session.monitors,
@@ -517,9 +567,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         ed.origin.1 + ed.size.1 / 2,
                     );
                     let layout = editor::layout(ed.rect(), ed.scale, monitor);
-                    let over_tools = editor::hit_test(&layout, ed.expanded, cx, cy).is_some();
-                    let pen = !over_tools && ed.tool == editor::Tool::Pen && ed.contains(cx, cy);
-                    (over_tools, pen)
+                    if editor::hit_test(&layout, ed.expanded, cx, cy).is_some() {
+                        return (true, false, 0);
+                    }
+                    if ed.space && ed.inside_or_near(cx, cy) {
+                        return (false, false, 1);
+                    }
+                    if let Some(handle) = ed.resize_hit(cx, cy) {
+                        let code = match handle {
+                            editor::Handle::N | editor::Handle::S => 2,
+                            editor::Handle::E | editor::Handle::W => 3,
+                            editor::Handle::NW | editor::Handle::SE => 4,
+                            editor::Handle::NE | editor::Handle::SW => 5,
+                        };
+                        return (false, false, code);
+                    }
+                    let pen = ed.tool == editor::Tool::Pen && ed.contains(cx, cy);
+                    (false, pen, 0)
                 });
                 if hand {
                     if let Ok(cursor) = LoadCursorW(None, IDC_HAND) {
@@ -527,6 +591,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 } else if pen {
                     if let Some(cursor) = gdi::pen_cursor() {
+                        let _ = SetCursor(Some(cursor));
+                    }
+                } else if size_code != 0 {
+                    let id = match size_code {
+                        1 => IDC_SIZEALL,
+                        2 => IDC_SIZENS,
+                        3 => IDC_SIZEWE,
+                        4 => IDC_SIZENWSE,
+                        _ => IDC_SIZENESW,
+                    };
+                    if let Ok(cursor) = LoadCursorW(None, id) {
                         let _ = SetCursor(Some(cursor));
                     }
                 } else if let Ok(cursor) = LoadCursorW(None, IDC_CROSS) {
@@ -709,12 +784,48 @@ fn paint_editor(session: &Session, win: &OverlayWin, dc: HDC, ed: &editor::Edito
     gdi::fill(dc, RECT { left: x, top: y, right: x + 1, bottom: y + ch }, ACCENT);
     gdi::fill(dc, RECT { left: x + cw - 1, top: y, right: x + cw, bottom: y + ch }, ACCENT);
 
-    // The shape under the pointer, drawn but not yet baked in.
+    // Resize handles: small dots on the four corners and the four edge
+    // midpoints, so the border reads as something you can grab.
+    let hs = ((4.5 * ed.scale).round() as i32).max(3);
+    let mid_x = x + cw / 2;
+    let mid_y = y + ch / 2;
+    for (hx, hy) in [
+        (x, y),
+        (mid_x, y),
+        (x + cw, y),
+        (x, mid_y),
+        (x + cw, mid_y),
+        (x, y + ch),
+        (mid_x, y + ch),
+        (x + cw, y + ch),
+    ] {
+        let dot = RECT {
+            left: hx - hs,
+            top: hy - hs,
+            right: hx + hs,
+            bottom: hy + hs,
+        };
+        let rim = RECT {
+            left: hx - hs - 1,
+            top: hy - hs - 1,
+            right: hx + hs + 1,
+            bottom: hy + hs + 1,
+        };
+        win.back.fill_round_aa(rim, 0x00_10_10_14, hs as f32 + 1.0);
+        win.back.fill_round_aa(dot, 0x00_FF_FF_FF, hs as f32);
+    }
+
+    // The shape under the pointer, drawn but not yet baked in. Points are in
+    // virtual-desktop pixels, so shift them straight into window pixels.
     if let Some(shape) = ed.current.as_ref() {
         let shifted = editor::Shape {
             tool: shape.tool,
             color: shape.color,
-            points: shape.points.iter().map(|(px, py)| (px + x, py + y)).collect(),
+            points: shape
+                .points
+                .iter()
+                .map(|(px, py)| (px - win.origin.0, py - win.origin.1))
+                .collect(),
         };
         editor::draw_shape(&win.back, &shifted, ed.stroke_width());
     }
