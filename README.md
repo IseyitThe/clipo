@@ -1,6 +1,6 @@
 # clipo
 
-A fast, tiny screenshot tool for Windows 10 (1803 and later) and Windows 11. All lowercase, always.
+A fast, tiny screenshot tool for Windows 10 (1803 and later, tested on 2004) and Windows 11. All lowercase, always.
 
 Status: **screenshots and the quick editor work end to end**. Screen recording
 comes next.
