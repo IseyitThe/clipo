@@ -307,7 +307,9 @@ impl Text {
             lf.lfHeight = -size_px;
             lf.lfWeight = if bold { 600 } else { 400 };
             lf.lfCharSet = DEFAULT_CHARSET;
-            lf.lfQuality = CLEARTYPE_QUALITY;
+            // Grayscale smoothing: ClearType writes colour fringes that show
+            // badly over a screenshot.
+            lf.lfQuality = ANTIALIASED_QUALITY;
             lf.lfPitchAndFamily = (DEFAULT_PITCH.0 | VARIABLE_PITCH.0) as u8;
             let name: Vec<u16> = family.encode_utf16().take(31).collect();
             lf.lfFaceName[..name.len()].copy_from_slice(&name);

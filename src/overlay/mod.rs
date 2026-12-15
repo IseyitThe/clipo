@@ -327,7 +327,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         }
                         return true;
                     }
-                    moved
+                    // A folded toolbar opens while the pointer is on its handle
+                    // and folds again once the pointer leaves the bar.
+                    let mut folded = false;
+                    if let Some(ed) = session.editor.as_mut() {
+                        let monitor = editor::monitor_for(
+                            &session.monitors,
+                            ed.origin.0 + ed.size.0 / 2,
+                            ed.origin.1 + ed.size.1 / 2,
+                        );
+                        let layout = editor::layout(ed.rect(), ed.scale, monitor);
+                        if layout.collapsed {
+                            let over = editor::pointer_over(&layout, ed.expanded, x, y);
+                            if over != ed.expanded {
+                                ed.expanded = over;
+                                folded = true;
+                            }
+                        }
+                    }
+                    moved || folded
                 });
                 if changed {
                     invalidate_all();
@@ -351,12 +369,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             ed.origin.1 + ed.size.1 / 2,
                         );
                         let layout = editor::layout(ed.rect(), ed.scale, monitor);
-                        match editor::hit_test(&layout, x, y) {
+                        match editor::hit_test(&layout, ed.expanded, x, y) {
                             Some(editor::ToolbarHit::Tool(tool)) => ed.tool = tool,
                             Some(editor::ToolbarHit::Color(color)) => ed.color = color,
                             Some(editor::ToolbarHit::Confirm) => confirm = true,
+                            Some(editor::ToolbarHit::Expand) => ed.expanded = true,
                             None => {
-                                if ed.contains(x, y) {
+                                // Clicks on the bar's own padding do nothing
+                                // rather than start a shape under it.
+                                if !editor::pointer_over(&layout, ed.expanded, x, y)
+                                    && ed.contains(x, y)
+                                {
                                     ed.begin(x, y);
                                 }
                             }
@@ -494,7 +517,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         ed.origin.1 + ed.size.1 / 2,
                     );
                     let layout = editor::layout(ed.rect(), ed.scale, monitor);
-                    let over_tools = editor::hit_test(&layout, cx, cy).is_some();
+                    let over_tools = editor::hit_test(&layout, ed.expanded, cx, cy).is_some();
                     let pen = !over_tools && ed.tool == editor::Tool::Pen && ed.contains(cx, cy);
                     (over_tools, pen)
                 });
@@ -703,23 +726,34 @@ fn paint_editor(session: &Session, win: &OverlayWin, dc: HDC, ed: &editor::Edito
         ed.origin.1 + ch / 2,
     );
     let layout = editor::layout(ed.rect(), ed.scale, monitor);
-    let in_window = layout.bar.left >= win.origin.0
-        && layout.bar.top >= win.origin.1
-        && layout.bar.right <= win.origin.0 + w
-        && layout.bar.bottom <= win.origin.1 + h;
+    // A folded toolbar only needs its handle on screen.
+    let shown = if layout.collapsed && !ed.expanded {
+        layout.handle
+    } else {
+        layout.bar
+    };
+    let in_window = shown.left >= win.origin.0
+        && shown.top >= win.origin.1
+        && shown.right <= win.origin.0 + w
+        && shown.bottom <= win.origin.1 + h;
     if in_window {
+        let dx = -win.origin.0;
+        let dy = -win.origin.1;
         let shifted = editor::Layout {
-            bar: shift_rect(layout.bar, -win.origin.0, -win.origin.1),
-            tools: layout.tools.map(|(tool, r)| (tool, shift_rect(r, -win.origin.0, -win.origin.1))),
-            colors: layout
-                .colors
-                .map(|r| shift_rect(r, -win.origin.0, -win.origin.1)),
-            confirm: shift_rect(layout.confirm, -win.origin.0, -win.origin.1),
+            bar: shift_rect(layout.bar, dx, dy),
+            tools: layout
+                .tools
+                .map(|(tool, r)| (tool, shift_rect(r, dx, dy))),
+            colors: layout.colors.map(|r| shift_rect(r, dx, dy)),
+            confirm: shift_rect(layout.confirm, dx, dy),
+            collapsed: layout.collapsed,
+            handle: shift_rect(layout.handle, dx, dy),
         };
         editor::draw_toolbar(
             &win.back,
             dc,
             &shifted,
+            ed.expanded,
             ed.tool,
             ed.color,
             &session.hint_icon,

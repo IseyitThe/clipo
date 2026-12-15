@@ -49,6 +49,8 @@ pub struct Editor {
     /// The shape being dragged, not yet baked into the canvas.
     pub current: Option<Shape>,
     pub scale: f32,
+    /// Whether the folded toolbar is open while the pointer is on it.
+    pub expanded: bool,
 }
 
 impl Editor {
@@ -70,6 +72,7 @@ impl Editor {
             color: DEFAULT_COLOR,
             current: None,
             scale,
+            expanded: false,
         })
     }
 
@@ -246,6 +249,10 @@ pub struct Layout {
     pub tools: [(Tool, RECT); 3],
     pub colors: [RECT; 5],
     pub confirm: RECT,
+    /// The selection leaves no room above or below, so the toolbar has to sit
+    /// on the image: it starts as a small handle and opens when hovered.
+    pub collapsed: bool,
+    pub handle: RECT,
 }
 
 pub fn layout(selection: RectI, scale: f32, monitor: RectI) -> Layout {
@@ -256,6 +263,7 @@ pub fn layout(selection: RectI, scale: f32, monitor: RectI) -> Layout {
     let dot = px(16.0);
     let dot_gap = px(7.0);
     let section = px(10.0);
+    let margin = px(8.0);
 
     let width = pad * 2
         + button * 3
@@ -267,22 +275,60 @@ pub fn layout(selection: RectI, scale: f32, monitor: RectI) -> Layout {
         + button;
     let height = pad * 2 + button;
 
-    let mut left = selection.x + (selection.w - width) / 2;
-    let mut top = selection.y - height - px(10.0);
-    if top < monitor.y + px(4.0) {
-        // No room above: sit just inside the top of the selection.
-        top = selection.y + px(6.0);
-    }
-    left = left.clamp(
+    // Prefer the space outside the selection: above it, then below it, then
+    // either side. Only when nothing fits does the toolbar have to overlap the
+    // image, and then it stays folded into a handle.
+    let centered_left = (selection.x + (selection.w - width) / 2).clamp(
         monitor.x + px(4.0),
         (monitor.right() - width - px(4.0)).max(monitor.x),
     );
+    let side_top = (selection.y + (selection.h - height) / 2).clamp(
+        monitor.y + px(4.0),
+        (monitor.y + monitor.h - height - px(4.0)).max(monitor.y),
+    );
+    let above = selection.y - height - px(10.0);
+    let below = selection.y + selection.h + px(10.0);
+    let left_side = selection.x - width - px(10.0);
+    let right_side = selection.x + selection.w + px(10.0);
+
+    let collapsed;
+    let (left, top);
+    if above >= monitor.y + px(4.0) {
+        left = centered_left;
+        top = above;
+        collapsed = false;
+    } else if below + height <= monitor.y + monitor.h - px(4.0) {
+        left = centered_left;
+        top = below;
+        collapsed = false;
+    } else if left_side >= monitor.x + px(4.0) {
+        left = left_side;
+        top = side_top;
+        collapsed = false;
+    } else if right_side + width <= monitor.x + monitor.w - px(4.0) {
+        left = right_side;
+        top = side_top;
+        collapsed = false;
+    } else {
+        left = centered_left;
+        top = selection.y + px(8.0);
+        collapsed = true;
+    }
 
     let bar = RECT {
         left,
         top,
         right: left + width,
         bottom: top + height,
+    };
+
+    // The handle sits in the top-right corner of the selection, out of the
+    // way of the image's start.
+    let handle = RECT {
+        left: selection.x + selection.w - margin - button,
+        top: selection.y + margin,
+        right: selection.x + selection.w - margin,
+        bottom: selection.y + margin + button,
     };
 
     let row = top + pad;
@@ -327,6 +373,8 @@ pub fn layout(selection: RectI, scale: f32, monitor: RectI) -> Layout {
         tools,
         colors,
         confirm,
+        collapsed,
+        handle,
     }
 }
 
@@ -334,10 +382,19 @@ pub enum ToolbarHit {
     Tool(Tool),
     Color(u32),
     Confirm,
+    /// Open the folded toolbar.
+    Expand,
 }
 
-pub fn hit_test(layout: &Layout, x: i32, y: i32) -> Option<ToolbarHit> {
+pub fn hit_test(layout: &Layout, expanded: bool, x: i32, y: i32) -> Option<ToolbarHit> {
     let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    if layout.collapsed && !expanded {
+        return if inside(&layout.handle) {
+            Some(ToolbarHit::Expand)
+        } else {
+            None
+        };
+    }
     for (tool, rect) in &layout.tools {
         if inside(rect) {
             return Some(ToolbarHit::Tool(*tool));
@@ -354,11 +411,22 @@ pub fn hit_test(layout: &Layout, x: i32, y: i32) -> Option<ToolbarHit> {
     None
 }
 
+/// True while the pointer is on the toolbar as it is drawn right now.
+pub fn pointer_over(layout: &Layout, expanded: bool, x: i32, y: i32) -> bool {
+    let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    if layout.collapsed && !expanded {
+        inside(&layout.handle)
+    } else {
+        inside(&layout.bar)
+    }
+}
+
 /// Paint the toolbar into an overlay's back buffer.
 pub fn draw_toolbar(
     surface: &Surface,
     dc: HDC,
     layout: &Layout,
+    expanded: bool,
     tool: Tool,
     color: u32,
     icon: &gdi::Text,
@@ -369,30 +437,54 @@ pub fn draw_toolbar(
     const ICON: u32 = 0x00_F2_F2F5;
     const ICON_DIM: u32 = 0x00_A8_A8_B2;
 
+    let name = |tool: Tool| match tool {
+        Tool::Pen => "pencil",
+        Tool::Arrow => "arrow-up-right",
+        Tool::Rect => "square",
+    };
+
+    if layout.collapsed && !expanded {
+        // Folded: one round button carrying the current tool.
+        let handle = layout.handle;
+        let radius = (handle.right - handle.left) as f32 / 2.0;
+        let rim = RECT {
+            left: handle.left - 1,
+            top: handle.top - 1,
+            right: handle.right + 1,
+            bottom: handle.bottom + 1,
+        };
+        surface.fill_round_aa(rim, EDGE, radius + 1.0);
+        surface.fill_round_aa(handle, BAR, radius);
+        if let Some(glyph) = crate::icons::glyph(name(tool)) {
+            let text = glyph.to_string();
+            let (w, h) = icon.measure(dc, &text);
+            let x = handle.left + ((handle.right - handle.left) - w) / 2;
+            let y = handle.top + ((handle.bottom - handle.top) - h) / 2;
+            icon.draw(
+                dc,
+                &text,
+                RECT {
+                    left: x,
+                    top: y,
+                    right: x + w,
+                    bottom: y + h,
+                },
+                ICON,
+                false,
+            );
+        }
+        return;
+    }
+
     surface.fill_round_aa(layout.bar, BAR, 12.0);
-    gdi::frame_rect(
-        dc,
-        RECT {
-            left: layout.bar.left,
-            top: layout.bar.top,
-            right: layout.bar.right,
-            bottom: layout.bar.bottom,
-        },
-        EDGE,
-        1,
-    );
+    gdi::frame_rect(dc, layout.bar, EDGE, 1);
 
     for (slot, rect) in &layout.tools {
         let active = *slot == tool;
         if active {
             surface.fill_round_aa(*rect, ACTIVE, 8.0);
         }
-        let name = match slot {
-            Tool::Pen => "pencil",
-            Tool::Arrow => "arrow-up-right",
-            Tool::Rect => "square",
-        };
-        if let Some(glyph) = crate::icons::glyph(name) {
+        if let Some(glyph) = crate::icons::glyph(name(*slot)) {
             let text = glyph.to_string();
             let (w, h) = icon.measure(dc, &text);
             let x = rect.left + ((rect.right - rect.left) - w) / 2;
