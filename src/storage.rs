@@ -39,6 +39,18 @@ impl ImageFormat {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BlurStyle {
+    /// Blocks of averaged colour.
+    #[default]
+    Pixelate,
+    /// Smooth blur that smears the content.
+    Gaussian,
+    /// Smooth blur with a light tint over it.
+    Frosted,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct HotkeyConfig {
@@ -73,6 +85,8 @@ pub struct Settings {
     pub image_format: ImageFormat,
     pub jpeg_quality: u8,
     pub include_cursor: bool,
+    /// How the Blur tool hides an area: mosaic, smooth blur or frosted glass.
+    pub blur_style: BlurStyle,
     /// Delete screenshots clipo saved itself once they are older than
     /// `retention_days`.
     pub auto_delete: bool,
@@ -103,6 +117,7 @@ impl Default for Settings {
             image_format: ImageFormat::Png,
             jpeg_quality: 92,
             include_cursor: true,
+            blur_style: BlurStyle::Pixelate,
             auto_delete: false,
             retention_days: 30,
 

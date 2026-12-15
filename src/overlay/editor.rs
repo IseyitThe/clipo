@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Gdi::HDC;
 use super::gdi::{self, Surface};
 use crate::capture::{self, Frame};
 use crate::monitor::{Monitor, RectI};
+use crate::storage::BlurStyle;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
@@ -43,6 +44,8 @@ pub struct Shape {
     pub points: Vec<(i32, i32)>,
     /// The typed string for `Tool::Text`, empty for every other tool.
     pub text: String,
+    /// How `Tool::Blur` hides its area; ignored by the other tools.
+    pub blur: BlurStyle,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -93,6 +96,8 @@ pub struct Editor {
     pub shapes: Vec<Shape>,
     pub tool: Tool,
     pub color: u32,
+    /// Blur style for new shapes, taken from Settings.
+    pub blur_style: BlurStyle,
     /// The shape being dragged, not yet baked into the canvas.
     pub current: Option<Shape>,
     pub scale: f32,
@@ -148,6 +153,7 @@ impl Editor {
             shapes: Vec::new(),
             tool: Tool::Pen,
             color: DEFAULT_COLOR,
+            blur_style: crate::state::with(|s| s.settings.blur_style),
             current: None,
             scale,
             bounds,
@@ -339,6 +345,7 @@ impl Editor {
             color: self.color,
             points: vec![point],
             text: String::new(),
+            blur: self.blur_style,
         });
     }
 
@@ -351,6 +358,7 @@ impl Editor {
             color: self.color,
             points: vec![point],
             text: String::new(),
+            blur: self.blur_style,
         });
     }
 
@@ -421,6 +429,7 @@ impl Editor {
                 .map(|(x, y)| (x - self.bounds.x, y - self.bounds.y))
                 .collect(),
             text: shape.text.clone(),
+            blur: shape.blur,
         }
     }
 
@@ -544,15 +553,21 @@ pub fn draw_shape(surface: &Surface, shape: &Shape, width: f32) {
             }
             let (x0, y0) = shape.points[0];
             let (x1, y1) = shape.points[1];
-            let block = ((width * 3.4).round() as i32).max(4);
-            pixelate(
-                surface,
-                x0.min(x1),
-                y0.min(y1),
-                x0.max(x1),
-                y0.max(y1),
-                block,
-            );
+            let (l, t, r, b) = (x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1));
+            match shape.blur {
+                BlurStyle::Pixelate => {
+                    let block = ((width * 3.4).round() as i32).max(4);
+                    pixelate(surface, l, t, r, b, block);
+                }
+                BlurStyle::Gaussian => {
+                    let radius = ((width * 2.8).round() as i32).max(6);
+                    blur_region(surface, l, t, r, b, radius, 0.0);
+                }
+                BlurStyle::Frosted => {
+                    let radius = ((width * 2.8).round() as i32).max(6);
+                    blur_region(surface, l, t, r, b, radius, 0.22);
+                }
+            }
         }
         _ => {
             if shape.points.len() < 2 {
@@ -631,6 +646,124 @@ pub fn with_text_font<R>(width: f32, f: impl FnOnce(&gdi::Text) -> R) -> Option<
         }
         slot.as_ref().map(|(_, font)| f(font))
     })
+}
+
+/// Smooth blur over an area: three box-blur passes (~Gaussian) done on a copy
+/// of the region, sampled with clamped edges so the border does not darken.
+/// `tint` above zero mixes the result toward a cool white, for frosted glass.
+fn blur_region(
+    surface: &Surface,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    radius: i32,
+    tint: f32,
+) {
+    if surface.bgra.is_null() || radius < 1 {
+        return;
+    }
+    let l = left.max(0);
+    let t = top.max(0);
+    let r = right.min(surface.width);
+    let b = bottom.min(surface.height);
+    if r <= l || b <= t {
+        return;
+    }
+    let w = (r - l) as usize;
+    let h = (b - t) as usize;
+    let stride = surface.width as usize * 4;
+    let mut src = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let off = (t as usize + y) * stride + l as usize * 4;
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                surface.bgra.add(off),
+                src.as_mut_ptr().add(y * w * 4),
+                w * 4,
+            );
+        }
+    }
+    let mut tmp = vec![0u8; w * h * 4];
+    let rad = radius as usize;
+    let count = (2 * rad + 1) as i32;
+    for _ in 0..3 {
+        box_horizontal(&src, &mut tmp, w, h, rad, count);
+        box_vertical(&tmp, &mut src, w, h, rad, count);
+    }
+    if tint > 0.0 {
+        let t = tint.clamp(0.0, 1.0);
+        for px in src.chunks_exact_mut(4) {
+            for (c, target) in [(0usize, 248.0f32), (1, 246.0), (2, 242.0)] {
+                let v = px[c] as f32;
+                px[c] = (v + (target - v) * t).clamp(0.0, 255.0).round() as u8;
+            }
+        }
+    }
+    for y in 0..h {
+        let off = (t as usize + y) * stride + l as usize * 4;
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                src.as_ptr().add(y * w * 4),
+                surface.bgra.add(off),
+                w * 4,
+            );
+        }
+    }
+}
+
+/// One horizontal box-blur pass with clamped edge sampling.
+fn box_horizontal(src: &[u8], dst: &mut [u8], w: usize, h: usize, rad: usize, count: i32) {
+    let span = w - 1;
+    for y in 0..h {
+        let row = &src[y * w * 4..(y + 1) * w * 4];
+        let out = &mut dst[y * w * 4..(y + 1) * w * 4];
+        let mut sum = [0i32; 4];
+        for k in 0..=(2 * rad) {
+            let i = (k as isize - rad as isize).clamp(0, span as isize) as usize;
+            for c in 0..4 {
+                sum[c] += row[i * 4 + c] as i32;
+            }
+        }
+        for x in 0..w {
+            for c in 0..4 {
+                out[x * 4 + c] = (sum[c] / count) as u8;
+            }
+            let remove = (x as isize - rad as isize).clamp(0, span as isize) as usize;
+            let add = (x as isize + rad as isize + 1).clamp(0, span as isize) as usize;
+            for c in 0..4 {
+                sum[c] += row[add * 4 + c] as i32 - row[remove * 4 + c] as i32;
+            }
+        }
+    }
+}
+
+/// One vertical box-blur pass with clamped edge sampling.
+fn box_vertical(src: &[u8], dst: &mut [u8], w: usize, h: usize, rad: usize, count: i32) {
+    let span = h - 1;
+    for x in 0..w {
+        let mut sum = [0i32; 4];
+        for k in 0..=(2 * rad) {
+            let i = (k as isize - rad as isize).clamp(0, span as isize) as usize;
+            let off = (i * w + x) * 4;
+            for c in 0..4 {
+                sum[c] += src[off + c] as i32;
+            }
+        }
+        for y in 0..h {
+            let out = (y * w + x) * 4;
+            for c in 0..4 {
+                dst[out + c] = (sum[c] / count) as u8;
+            }
+            let remove = (y as isize - rad as isize).clamp(0, span as isize) as usize;
+            let add = (y as isize + rad as isize + 1).clamp(0, span as isize) as usize;
+            let ro = (remove * w + x) * 4;
+            let ao = (add * w + x) * 4;
+            for c in 0..4 {
+                sum[c] += src[ao + c] as i32 - src[ro + c] as i32;
+            }
+        }
+    }
 }
 
 /// Replace an area with blocks of its average colour, so what is under it
@@ -1081,4 +1214,33 @@ pub fn scale_at(monitors: &[Monitor], x: i32, y: i32) -> f32 {
         .find(|m| m.rect.contains(x, y))
         .map(|m| (m.dpi as f32 / 96.0).clamp(1.0, 3.0))
         .unwrap_or(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn box_blur_spreads_a_bright_pixel_and_keeps_edges() {
+        let mut src = vec![0u8; 5 * 4];
+        for c in 0..4 {
+            src[2 * 4 + c] = 255;
+        }
+        let mut dst = vec![0u8; src.len()];
+        box_horizontal(&src, &mut dst, 5, 1, 1, 3);
+        let reds: Vec<u8> = dst.chunks_exact(4).map(|p| p[2]).collect();
+        assert_eq!(reds, vec![0, 85, 85, 85, 0]);
+    }
+
+    #[test]
+    fn vertical_blur_matches_the_horizontal_one() {
+        let mut src = vec![0u8; 5 * 4];
+        for c in 0..4 {
+            src[2 * 4 + c] = 255;
+        }
+        let mut dst = vec![0u8; src.len()];
+        box_vertical(&src, &mut dst, 1, 5, 1, 3);
+        let reds: Vec<u8> = dst.chunks_exact(4).map(|p| p[2]).collect();
+        assert_eq!(reds, vec![0, 85, 85, 85, 0]);
+    }
 }

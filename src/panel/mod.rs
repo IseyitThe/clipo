@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::app::Command;
-use crate::storage::{ImageFormat, Settings, ThemeMode};
+use crate::storage::{BlurStyle, ImageFormat, Settings, ThemeMode};
 use crate::{autostart, dialogs, files, hotkeys, i18n, state, storage, theme};
 use render::{Font, Rect, Renderer};
 use ui::{DISPLAY_FAMILY, TEXT_FAMILY, Ui};
@@ -79,6 +79,9 @@ enum Hit {
     ToggleCopy,
     ToggleSave,
     ToggleCursor,
+    BlurPixelate,
+    BlurGaussian,
+    BlurFrosted,
     ToggleSound,
     SoundVolume,
     ToggleToast,
@@ -588,6 +591,9 @@ fn action(hit: Hit) {
         Hit::ToggleCopy => update(|s| s.copy_to_clipboard = !s.copy_to_clipboard),
         Hit::ToggleSave => update(|s| s.save_to_file = !s.save_to_file),
         Hit::ToggleCursor => update(|s| s.include_cursor = !s.include_cursor),
+        Hit::BlurPixelate => update(|s| s.blur_style = BlurStyle::Pixelate),
+        Hit::BlurGaussian => update(|s| s.blur_style = BlurStyle::Gaussian),
+        Hit::BlurFrosted => update(|s| s.blur_style = BlurStyle::Frosted),
         Hit::ToggleSound => update(|s| s.play_sound = !s.play_sound),
         Hit::SoundVolume => {
             storage::save_settings(&state::with(|s| s.settings.clone()));
@@ -963,15 +969,36 @@ fn draw_settings(
 
     // -- capture ------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.capture"));
-    col = card(ui, content, y, &[54.0]);
-    let row = Rect::new(col.left, col.top, col.width(), 54.0);
-    setting_row(ui, row, &i18n::t("settings.include_cursor"), None, false);
+    col = card(ui, content, y, &[54.0, 54.0]);
+    let mut ry = col.top;
+    let row = Rect::new(col.left, ry, col.width(), 54.0);
+    setting_row(ui, row, &i18n::t("settings.include_cursor"), None, true);
     ui.toggle(
         Hit::ToggleCursor,
         "h.cursor",
         "v.cursor",
         Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
         settings.include_cursor,
+    );
+    ry += 54.0;
+
+    // The Blur tool's look, used the next time the quick editor opens.
+    let row = Rect::new(col.left, ry, col.width(), 54.0);
+    setting_row(ui, row, &i18n::t("settings.blur_style"), None, false);
+    let seg = Rect::new(row.right - 186.0, row.top + 13.0, 186.0, 28.0);
+    let selected = match settings.blur_style {
+        BlurStyle::Pixelate => 0,
+        BlurStyle::Gaussian => 1,
+        BlurStyle::Frosted => 2,
+    };
+    let pixel = i18n::t("settings.blur.pixelate");
+    let smooth = i18n::t("settings.blur.gaussian");
+    let frosted = i18n::t("settings.blur.frosted");
+    ui.segmented(
+        &[Hit::BlurPixelate, Hit::BlurGaussian, Hit::BlurFrosted],
+        seg,
+        &[pixel.as_str(), smooth.as_str(), frosted.as_str()],
+        selected,
     );
     y = col.bottom + 18.0;
 

@@ -1187,6 +1187,7 @@ fn paint_editor(
                 .map(|(px, py)| (px - win.origin.0, py - win.origin.1))
                 .collect(),
             text: shape.text.clone(),
+            blur: shape.blur,
         };
         editor::draw_shape(&win.back, &shifted, ed.stroke_width());
         if shape.tool == editor::Tool::Text {

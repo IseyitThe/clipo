@@ -28,7 +28,8 @@ comes next.
   - Top hint bar with icons; hides once a drag starts. A size pill shows the
     current width x height.
 - **Quick editor** after selecting an area:
-  - Tools: pen, arrow, rectangle, text, blur (pixelate). Keys `1`-`5` switch.
+  - Tools: pen, arrow, rectangle, text, blur. Keys `1`-`5` switch. The blur
+    style (Pixelate, Blur or Frosted) is picked in Settings → Capture.
     Colour palette of red (default), amber, green, blue, white.
   - Text: click to place, type, `Enter` or click the toolbar to commit;
     `Backspace` edits; `Esc` throws the box away.
