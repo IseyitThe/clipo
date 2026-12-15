@@ -79,8 +79,13 @@ pub enum Grab {
 }
 
 pub struct Editor {
-    /// The whole desktop as captured, so any crop rectangle is a row copy.
+    /// The whole desktop as captured, so undo can start fresh anywhere.
     desktop: Frame,
+    /// The whole desktop, painted with every committed shape. The crop never
+    /// copies pixels: it just shows a window into this canvas, so moving or
+    /// resizing is free and shapes stay pinned to the screen content they
+    /// were drawn on (a shape outside the crop is simply out of view, and
+    /// comes back when the crop returns to it).
     pub canvas: Surface,
     /// Top-left of the area in virtual-desktop coordinates.
     pub origin: (i32, i32),
@@ -305,161 +310,25 @@ impl Editor {
         if r == self.rect() {
             return false;
         }
-        // Moving with drawings on the canvas is the common case: the painted
-        // pixels can just shift with the crop, so big pen strokes cost nothing.
-        // Text can overflow the old area, so it keeps the full redraw.
-        if grab == Grab::Move
-            && !self.shapes.iter().any(|s| s.tool == Tool::Text)
-            && self.shift_canvas(r)
-        {
-            return true;
-        }
+        // The canvas already holds the whole annotated desktop, so moving or
+        // resizing just changes which part of it is shown.
         self.rebuild(r)
     }
 
-    /// Shift the painted canvas by the crop's move and pull the newly exposed
-    /// strips from the desktop copy. The painted shapes are already in the
-    /// canvas, so they move with the pixels and nothing is drawn again.
-    fn shift_canvas(&mut self, new_rect: RectI) -> bool {
-        if self.canvas.bgra.is_null() {
-            return false;
-        }
-        let w = self.size.0;
-        let h = self.size.1;
-        if new_rect.w != w || new_rect.h != h || w < 1 || h < 1 {
-            return false;
-        }
-        let dx = new_rect.x - self.origin.0;
-        let dy = new_rect.y - self.origin.1;
-        if dx == 0 && dy == 0 {
-            return true;
-        }
-        let wu = w as usize;
-        let stride = self.bounds.w as usize * 4;
-        let canvas = self.canvas.bgra;
-        // Keep the row copy in bounds even if the desktop is smaller.
-        let desktop_w = self.desktop.width as i32;
-        let desktop_h = self.desktop.height as i32;
-        if desktop_w < self.bounds.w || desktop_h < self.bounds.h {
-            return false;
-        }
-        unsafe {
-            // 1. Vertical. Rows are distinct, so full-row copies cannot overlap.
-            let (ty0, ty1);
-            if dy > 0 {
-                ty0 = 0i32;
-                ty1 = h - dy;
-                for ty in ty0..ty1 {
-                    std::ptr::copy_nonoverlapping(
-                        canvas.add((ty + dy) as usize * stride),
-                        canvas.add(ty as usize * stride),
-                        wu * 4,
-                    );
-                }
-            } else if dy < 0 {
-                ty0 = -dy;
-                ty1 = h;
-                for ty in (ty0..ty1).rev() {
-                    std::ptr::copy_nonoverlapping(
-                        canvas.add((ty + dy) as usize * stride),
-                        canvas.add(ty as usize * stride),
-                        wu * 4,
-                    );
-                }
-            } else {
-                ty0 = 0;
-                ty1 = h;
-            }
-            // 2. Horizontal, inside the rows that moved. `copy` handles the
-            // overlap, which is what makes this a cheap in-place slide.
-            if dx > 0 && dx < w {
-                let count = (wu - dx as usize) * 4;
-                for ty in ty0..ty1 {
-                    let row = canvas.add(ty as usize * stride);
-                    std::ptr::copy(row.add(dx as usize * 4), row, count);
-                }
-            } else if dx < 0 && -dx < w {
-                let count = (wu - (-dx) as usize) * 4;
-                for ty in ty0..ty1 {
-                    let row = canvas.add(ty as usize * stride);
-                    std::ptr::copy(row, row.add((-dx) as usize * 4), count);
-                }
-            }
-
-            // 3. The parts of the new area that were outside the old one come
-            // straight from the desktop copy.
-            let old_x0 = self.origin.0;
-            let old_y0 = self.origin.1;
-            let old_x1 = old_x0 + w;
-            let old_y1 = old_y0 + h;
-            let new_x0 = new_rect.x;
-            let new_y0 = new_rect.y;
-            let new_x1 = new_x0 + w;
-            let new_y1 = new_y0 + h;
-
-            // Copy `cols x rows` pixels of the desktop into the canvas at
-            // local (lx0, ly0).
-            let copy_strip = |lx0: i32, ly0: i32, cols: i32, rows: i32| {
-                if cols <= 0 || rows <= 0 {
-                    return;
-                }
-                let count = cols as usize * 4;
-                let sx = (new_x0 + lx0 - self.bounds.x) as usize;
-                let dst_x = lx0 as usize * 4;
-                for r in 0..rows {
-                    let sy = (new_y0 + ly0 + r - self.bounds.y) as usize;
-                    let src_start = sy * self.desktop.stride() + sx * 4;
-                    let dst_start = (ly0 + r) as usize * stride + dst_x;
-                    if src_start + count <= self.desktop.bgra.len()
-                        && dst_start + count <= stride * self.bounds.h as usize
-                    {
-                        std::ptr::copy_nonoverlapping(
-                            self.desktop.bgra.as_ptr().add(src_start),
-                            canvas.add(dst_start),
-                            count,
-                        );
-                    }
-                }
-            };
-
-            // Rows above and below the old area: full width.
-            if new_y0 < old_y0 {
-                let rows = (old_y0 - new_y0).min(h);
-                copy_strip(0, 0, w, rows);
-            }
-            if new_y1 > old_y1 {
-                let top = (old_y1 - new_y0).clamp(0, h);
-                copy_strip(0, top, w, h - top);
-            }
-            // Middle rows: only the left or right strips that slid into view.
-            let mid_top = (old_y0 - new_y0).clamp(0, h);
-            let mid_bottom = (old_y1 - new_y0).clamp(0, h);
-            if mid_bottom > mid_top {
-                let rows = mid_bottom - mid_top;
-                if new_x0 < old_x0 {
-                    let cols = (old_x0 - new_x0).min(w);
-                    copy_strip(0, mid_top, cols, rows);
-                }
-                if new_x1 > old_x1 {
-                    let left = (old_x1 - new_x0).clamp(0, w);
-                    copy_strip(left, mid_top, w - left, rows);
-                }
-            }
-        }
-        self.origin = (new_rect.x, new_rect.y);
-        true
-    }
-
-    /// Set the area to a new rectangle and restore the canvas from the desktop
-    /// copy, then draw every shape again at its place on the screen.
+    /// Set the area to a new rectangle. The canvas already holds the whole
+    /// annotated desktop, so there is nothing to repaint.
     pub fn rebuild(&mut self, rect: RectI) -> bool {
         if rect.w < 1 || rect.h < 1 {
             return false;
         }
         self.origin = (rect.x, rect.y);
         self.size = (rect.w, rect.h);
-        self.restore();
         true
+    }
+
+    /// Virtual-desktop position of the canvas's (0, 0) pixel.
+    pub fn canvas_origin(&self) -> (i32, i32) {
+        (self.bounds.x, self.bounds.y)
     }
 
     /// Start a shape at a virtual-desktop point.
@@ -540,7 +409,8 @@ impl Editor {
         )
     }
 
-    /// The same shape in canvas pixels, for drawing.
+    /// The same shape in canvas pixels, for drawing. The canvas covers the
+    /// whole desktop, so points shift by the desktop's top-left, not the crop's.
     fn local_shape(&self, shape: &Shape) -> Shape {
         Shape {
             tool: shape.tool,
@@ -548,7 +418,7 @@ impl Editor {
             points: shape
                 .points
                 .iter()
-                .map(|(x, y)| (x - self.origin.0, y - self.origin.1))
+                .map(|(x, y)| (x - self.bounds.x, y - self.bounds.y))
                 .collect(),
             text: shape.text.clone(),
         }
@@ -578,7 +448,8 @@ impl Editor {
         self.shapes.push(shape);
     }
 
-    /// Forget the newest shape and repaint from the captured pixels.
+    /// Forget the newest shape: start again from the untouched desktop and
+    /// draw the shapes that are left.
     pub fn undo(&mut self) {
         if self.shapes.pop().is_none() {
             return;
@@ -586,43 +457,22 @@ impl Editor {
         self.restore();
     }
 
-    /// Copy the current area out of the desktop frame and redraw every shape.
+    /// Copy the whole desktop back into the canvas and redraw every shape.
     fn restore(&mut self) {
         if self.canvas.bgra.is_null() {
             return;
         }
-        let (w, h) = (self.size.0.max(0) as usize, self.size.1.max(0) as usize);
-        let ox = self.origin.0 - self.bounds.x;
-        let oy = self.origin.1 - self.bounds.y;
-        let src_stride = self.desktop.stride();
-        let dst_stride = self.bounds.w as usize * 4;
-        let src_w = self.desktop.width as i32;
-        let src_h = self.desktop.height as i32;
-        for row in 0..h {
-            let sy = oy + row as i32;
-            if sy < 0 || sy >= src_h {
-                continue;
-            }
-            let x0 = ox.max(0);
-            let x1 = (ox + w as i32).min(src_w);
-            if x1 <= x0 {
-                continue;
-            }
-            let count = (x1 - x0) as usize * 4;
-            let dst_x = (x0 - ox) as usize * 4;
-            let src_start = sy as usize * src_stride + x0 as usize * 4;
-            let dst_start = row * dst_stride + dst_x;
-            if src_start + count <= self.desktop.bgra.len()
-                && dst_start + count <= (dst_stride * self.bounds.h as usize)
-            {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        self.desktop.bgra.as_ptr().add(src_start),
-                        self.canvas.bgra.add(dst_start),
-                        count,
-                    );
-                }
-            }
+        let len = self
+            .desktop
+            .bgra
+            .len()
+            .min(self.bounds.w as usize * self.bounds.h as usize * 4);
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self.desktop.bgra.as_ptr(),
+                self.canvas.bgra,
+                len,
+            );
         }
         self.redraw();
     }
@@ -631,12 +481,18 @@ impl Editor {
     pub fn to_frame(&self) -> Frame {
         let (w, h) = (self.size.0.max(0) as usize, self.size.1.max(0) as usize);
         let stride = self.bounds.w as usize * 4;
+        let ox = (self.origin.0 - self.bounds.x).clamp(0, self.bounds.w) as usize;
+        let oy = (self.origin.1 - self.bounds.y).clamp(0, self.bounds.h) as usize;
         let mut bgra = vec![0u8; w * h * 4];
         if !self.canvas.bgra.is_null() {
             for row in 0..h {
+                let sy = oy + row;
+                if sy >= self.bounds.h as usize || ox + w > self.bounds.w as usize {
+                    continue;
+                }
                 unsafe {
                     std::ptr::copy_nonoverlapping(
-                        self.canvas.bgra.add(row * stride),
+                        self.canvas.bgra.add(sy * stride + ox * 4),
                         bgra.as_mut_ptr().add(row * w * 4),
                         w * 4,
                     );

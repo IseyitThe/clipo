@@ -1123,14 +1123,17 @@ fn paint_editor(
     let rx = (x + cw).min(dirty.right);
     let by = (y + ch).min(dirty.bottom);
     if rx > lx && by > ly {
+        let (cox, coy) = ed.canvas_origin();
+        let sx = lx + win.origin.0 - cox;
+        let sy = ly + win.origin.1 - coy;
         gdi::blit(
             dc,
             &ed.canvas,
             RECT {
-                left: lx - x,
-                top: ly - y,
-                right: rx - x,
-                bottom: by - y,
+                left: sx,
+                top: sy,
+                right: sx + (rx - lx),
+                bottom: sy + (by - ly),
             },
             lx,
             ly,
