@@ -1049,7 +1049,7 @@ fn draw_settings(
             ui,
             row,
             &i18n::t("settings.filename"),
-            Some(&i18n::t("settings.filename.hint")),
+            None,
             false,
         );
         let chips = [

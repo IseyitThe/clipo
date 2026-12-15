@@ -52,7 +52,6 @@
   "settings.save_dir": "Kayıt klasörü",
   "settings.browse": "Gözat",
   "settings.filename": "Dosya adı",
-  "settings.filename.hint": "Şunları kullan: {date}, {time}, {datetime}",
   "settings.format": "Görüntü formatı",
   "settings.quality": "Kalite",
   "settings.image_format": "Görsel biçimi",

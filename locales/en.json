@@ -52,7 +52,6 @@
   "settings.save_dir": "Save folder",
   "settings.browse": "Browse",
   "settings.filename": "File name",
-  "settings.filename.hint": "Use {date}, {time} or {datetime}",
   "settings.format": "Image format",
   "settings.quality": "Quality",
   "settings.image_format": "Image format",
