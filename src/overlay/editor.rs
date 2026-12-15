@@ -72,8 +72,8 @@ pub enum Grab {
 }
 
 pub struct Editor {
-    /// The area as captured, kept so undo can start over.
-    source: Frame,
+    /// The whole desktop as captured, so any crop rectangle is a row copy.
+    desktop: Frame,
     pub canvas: Surface,
     /// Top-left of the area in virtual-desktop coordinates.
     pub origin: (i32, i32),
@@ -114,15 +114,18 @@ fn desktop_bounds(monitors: &[Monitor], fallback: RectI) -> RectI {
 
 impl Editor {
     pub fn new(rect: RectI, monitors: &[Monitor], frames: &[Frame]) -> Option<Self> {
-        let source = capture::stitch(&rect, monitors, frames)?;
-        let canvas = Surface::from_frame(&source, None)?;
+        let bounds = desktop_bounds(monitors, rect);
+        // One copy of the whole desktop, plus a canvas that is never resized:
+        // moving or resizing the crop then costs a row copy, not a new bitmap.
+        let desktop = capture::stitch(&bounds, monitors, frames)?;
+        let canvas = Surface::blank(bounds.w, bounds.h)?;
         let scale = monitors
             .iter()
             .find(|m| m.rect.contains(rect.x, rect.y))
             .map(|m| (m.dpi as f32 / 96.0).clamp(1.0, 3.0))
             .unwrap_or(1.0);
-        Some(Self {
-            source,
+        let mut editor = Self {
+            desktop,
             canvas,
             origin: (rect.x, rect.y),
             size: (rect.w, rect.h),
@@ -132,12 +135,14 @@ impl Editor {
             current: None,
             scale,
             expanded: false,
-            bounds: desktop_bounds(monitors, rect),
+            bounds,
             grab: None,
             grab_rect: rect,
             grab_start: (0, 0),
             space: false,
-        })
+        };
+        editor.restore();
+        Some(editor)
     }
 
     pub fn rect(&self) -> RectI {
@@ -214,9 +219,8 @@ impl Editor {
         self.grab = None;
     }
 
-    /// Follow the pointer while moving or resizing. Rebuilds the canvas from
-    /// the original captured frames so new pixels are the real screen.
-    pub fn update_grab(&mut self, x: i32, y: i32, monitors: &[Monitor], frames: &[Frame]) -> bool {
+    /// Follow the pointer while moving or resizing, then rebuild the canvas.
+    pub fn update_grab(&mut self, x: i32, y: i32) -> bool {
         let Some(grab) = self.grab else {
             return false;
         };
@@ -259,26 +263,18 @@ impl Editor {
         if r == self.rect() {
             return false;
         }
-        self.rebuild(r, monitors, frames)
+        self.rebuild(r)
     }
 
-    /// Replace the area with a new rectangle: fresh pixels from the capture,
-    /// then every shape drawn again at its place on the screen.
-    pub fn rebuild(&mut self, rect: RectI, monitors: &[Monitor], frames: &[Frame]) -> bool {
+    /// Set the area to a new rectangle and restore the canvas from the desktop
+    /// copy, then draw every shape again at its place on the screen.
+    pub fn rebuild(&mut self, rect: RectI) -> bool {
         if rect.w < 1 || rect.h < 1 {
             return false;
         }
-        let Some(source) = capture::stitch(&rect, monitors, frames) else {
-            return false;
-        };
-        let Some(canvas) = Surface::from_frame(&source, None) else {
-            return false;
-        };
-        self.source = source;
-        self.canvas = canvas;
         self.origin = (rect.x, rect.y);
         self.size = (rect.w, rect.h);
-        self.redraw();
+        self.restore();
         true
     }
 
@@ -361,25 +357,61 @@ impl Editor {
         self.restore();
     }
 
-    /// Redraw the canvas from the source frame and every remaining shape.
+    /// Copy the current area out of the desktop frame and redraw every shape.
     fn restore(&mut self) {
-        let len = (self.size.0 * self.size.1 * 4) as usize;
-        if self.source.bgra.len() < len || self.canvas.bgra.is_null() {
+        if self.canvas.bgra.is_null() {
             return;
         }
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.source.bgra.as_ptr(), self.canvas.bgra, len);
+        let (w, h) = (self.size.0.max(0) as usize, self.size.1.max(0) as usize);
+        let ox = self.origin.0 - self.bounds.x;
+        let oy = self.origin.1 - self.bounds.y;
+        let src_stride = self.desktop.stride();
+        let dst_stride = self.bounds.w as usize * 4;
+        let src_w = self.desktop.width as i32;
+        let src_h = self.desktop.height as i32;
+        for row in 0..h {
+            let sy = oy + row as i32;
+            if sy < 0 || sy >= src_h {
+                continue;
+            }
+            let x0 = ox.max(0);
+            let x1 = (ox + w as i32).min(src_w);
+            if x1 <= x0 {
+                continue;
+            }
+            let count = (x1 - x0) as usize * 4;
+            let dst_x = (x0 - ox) as usize * 4;
+            let src_start = sy as usize * src_stride + x0 as usize * 4;
+            let dst_start = row * dst_stride + dst_x;
+            if src_start + count <= self.desktop.bgra.len()
+                && dst_start + count <= (dst_stride * self.bounds.h as usize)
+            {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        self.desktop.bgra.as_ptr().add(src_start),
+                        self.canvas.bgra.add(dst_start),
+                        count,
+                    );
+                }
+            }
         }
         self.redraw();
     }
 
     /// The annotated area, ready to copy and save.
     pub fn to_frame(&self) -> Frame {
-        let len = (self.size.0 * self.size.1 * 4) as usize;
-        let mut bgra = vec![0u8; len];
-        unsafe {
-            if !self.canvas.bgra.is_null() {
-                std::ptr::copy_nonoverlapping(self.canvas.bgra, bgra.as_mut_ptr(), len);
+        let (w, h) = (self.size.0.max(0) as usize, self.size.1.max(0) as usize);
+        let stride = self.bounds.w as usize * 4;
+        let mut bgra = vec![0u8; w * h * 4];
+        if !self.canvas.bgra.is_null() {
+            for row in 0..h {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        self.canvas.bgra.add(row * stride),
+                        bgra.as_mut_ptr().add(row * w * 4),
+                        w * 4,
+                    );
+                }
             }
         }
         // GDI leaves alpha at zero; a screenshot is opaque.
@@ -387,13 +419,12 @@ impl Editor {
             px[3] = 255;
         }
         Frame {
-            width: self.size.0 as u32,
-            height: self.size.1 as u32,
+            width: w as u32,
+            height: h as u32,
             bgra,
         }
     }
 }
-
 /// Draw one shape into a surface, in canvas-local coordinates.
 pub fn draw_shape(surface: &Surface, shape: &Shape, width: f32) {
     if shape.points.len() < 2 {

@@ -259,6 +259,58 @@ fn invalidate_all() {
     });
 }
 
+/// Repaint only `rect` (in virtual-desktop pixels) on every monitor window it
+/// touches. Moving and resizing then cost one small blit per step instead of
+/// the whole screen.
+fn invalidate_region(rect: RectI) {
+    if rect.w <= 0 || rect.h <= 0 {
+        return;
+    }
+    SESSION.with(|cell| {
+        if let Some(session) = cell.borrow().as_ref() {
+            for win in &session.windows {
+                let left = rect.x.max(win.origin.0) - win.origin.0;
+                let top = rect.y.max(win.origin.1) - win.origin.1;
+                let right = rect.right().min(win.origin.0 + win.size.0) - win.origin.0;
+                let bottom = rect.bottom().min(win.origin.1 + win.size.1) - win.origin.1;
+                if right > left && bottom > top {
+                    let r = RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    };
+                    unsafe {
+                        let _ = InvalidateRect(Some(win.hwnd), Some(&r), false);
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn union_rect(a: RectI, b: RectI) -> RectI {
+    let x = a.x.min(b.x);
+    let y = a.y.min(b.y);
+    let right = a.right().max(b.right());
+    let bottom = a.bottom().max(b.bottom());
+    RectI {
+        x,
+        y,
+        w: right - x,
+        h: bottom - y,
+    }
+}
+
+fn grow_rect(r: RectI, by: i32) -> RectI {
+    RectI {
+        x: r.x - by,
+        y: r.y - by,
+        w: r.w + by * 2,
+        h: r.h + by * 2,
+    }
+}
+
 fn finish(rect: Option<RectI>) {
     SESSION.with(|cell| {
         if let Some(session) = cell.borrow_mut().as_mut() {
@@ -273,6 +325,26 @@ fn finish(rect: Option<RectI>) {
             }
         }
     });
+}
+
+/// Rough box around a shape being drawn, in virtual-desktop pixels, with room
+/// for the stroke and an arrow head.
+fn shape_bbox(shape: &editor::Shape, scale: f32) -> Option<RectI> {
+    let first = shape.points.first()?;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (first.0, first.1, first.0, first.1);
+    for (x, y) in &shape.points {
+        min_x = min_x.min(*x);
+        min_y = min_y.min(*y);
+        max_x = max_x.max(*x);
+        max_y = max_y.max(*y);
+    }
+    let pad = (22.0 * scale).round() as i32;
+    Some(RectI {
+        x: min_x - pad,
+        y: min_y - pad,
+        w: max_x - min_x + pad * 2,
+        h: max_y - min_y + pad * 2,
+    })
 }
 
 /// Accept the annotated area and hand it back.
@@ -308,16 +380,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
-                paint(hwnd, dc);
+                paint(hwnd, dc, ps.rcPaint);
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
                 let (x, y) = virtual_point(hwnd, lparam);
-                let changed = SESSION.with(|cell| {
+                let mut redraw_all = false;
+                let mut dirty: Option<RectI> = None;
+                SESSION.with(|cell| {
                     let mut guard = cell.borrow_mut();
                     let Some(session) = guard.as_mut() else {
-                        return false;
+                        return;
                     };
                     let moved = session.cursor != (x, y);
                     session.cursor = (x, y);
@@ -325,17 +399,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let Session {
                         editor,
                         monitors,
-                        frames,
                         ..
                     } = session;
                     if let Some(ed) = editor.as_mut() {
                         if ed.current.is_some() {
                             ed.drag(x, y);
-                            return true;
+                            // Only the shape being drawn changed: repaint its
+                            // box, with room for the stroke and the arrow head.
+                            if let Some(shape) = ed.current.as_ref() {
+                                if let Some(bbox) = shape_bbox(shape, ed.scale) {
+                                    dirty = Some(bbox);
+                                } else {
+                                    redraw_all = true;
+                                }
+                            }
+                            return;
                         }
                         if ed.grab.is_some() {
-                            let drew = ed.update_grab(x, y, monitors, frames);
-                            return drew || moved;
+                            let before = ed.rect();
+                            let drew = ed.update_grab(x, y);
+                            if drew {
+                                let after = ed.rect();
+                                // The toolbar travels with the area, so cover
+                                // both positions plus a margin for it.
+                                let margin = (90.0 * ed.scale).round() as i32;
+                                dirty = Some(grow_rect(union_rect(before, after), margin));
+                            }
+                            return;
                         }
                         // A folded toolbar opens while the pointer is on its
                         // handle and folds again once the pointer leaves it.
@@ -349,14 +439,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             let over = editor::pointer_over(&layout, ed.expanded, x, y);
                             if over != ed.expanded {
                                 ed.expanded = over;
-                                return true;
+                                redraw_all = true;
                             }
                         }
+                        return;
                     }
-                    moved
+                    if moved {
+                        redraw_all = true;
+                    }
                 });
-                if changed {
+                if redraw_all {
                     invalidate_all();
+                } else if let Some(rect) = dirty {
+                    invalidate_region(rect);
                 }
                 LRESULT(0)
             }
@@ -628,7 +723,7 @@ fn clip_to_monitors(rect: &RectI, monitors: &[Monitor], x: i32, y: i32) -> RectI
     RectI::new(left, top, (right - left).max(1), (bottom - top).max(1))
 }
 
-fn paint(hwnd: HWND, ps_dc: HDC) {
+fn paint(hwnd: HWND, ps_dc: HDC, dirty: RECT) {
     SESSION.with(|cell| {
         let guard = cell.borrow();
         let Some(session) = guard.as_ref() else {
@@ -645,18 +740,34 @@ fn paint(hwnd: HWND, ps_dc: HDC) {
             right: w,
             bottom: h,
         };
+        // Only touch the part Windows asked for. An empty rect means the whole
+        // window, which is also what a fresh paint asks for.
+        let dirty = if dirty.right <= dirty.left || dirty.bottom <= dirty.top {
+            full
+        } else {
+            RECT {
+                left: dirty.left.max(0),
+                top: dirty.top.max(0),
+                right: dirty.right.min(w),
+                bottom: dirty.bottom.min(h),
+            }
+        };
+        if dirty.right <= dirty.left || dirty.bottom <= dirty.top {
+            return;
+        }
+        let (dw, dh) = (dirty.right - dirty.left, dirty.bottom - dirty.top);
 
         // Draw into the back buffer, then present it with a single blit.
         let dc = win.back.hdc;
 
         // Frozen, darkened desktop.
-        gdi::blit(dc, &win.dim, full, 0, 0, w, h);
+        gdi::blit(dc, &win.dim, dirty, dirty.left, dirty.top, dw, dh);
 
         // Once an area is chosen, the canvas replaces the live cut-out and the
         // toolbar takes over from the hint bar.
         if let Some(ed) = session.editor.as_ref() {
-            paint_editor(session, win, dc, ed);
-            gdi::blit(ps_dc, &win.back, full, 0, 0, w, h);
+            paint_editor(session, win, dc, ed, dirty);
+            gdi::blit(ps_dc, &win.back, dirty, dirty.left, dirty.top, dw, dh);
             return;
         }
 
@@ -751,32 +862,45 @@ fn paint(hwnd: HWND, ps_dc: HDC) {
         }
 
         // One blit to the window: no partial frames, no flicker.
-        gdi::blit(ps_dc, &win.back, full, 0, 0, w, h);
+        gdi::blit(ps_dc, &win.back, dirty, dirty.left, dirty.top, dw, dh);
     });
 }
 
 /// Paint the annotation canvas, the shape being drawn, and the toolbar.
-fn paint_editor(session: &Session, win: &OverlayWin, dc: HDC, ed: &editor::Editor) {
+fn paint_editor(
+    session: &Session,
+    win: &OverlayWin,
+    dc: HDC,
+    ed: &editor::Editor,
+    dirty: RECT,
+) {
     let (w, h) = win.size;
     let x = ed.origin.0 - win.origin.0;
     let y = ed.origin.1 - win.origin.1;
     let (cw, ch) = ed.size;
 
-    // The area itself, with everything baked into it so far.
-    gdi::blit(
-        dc,
-        &ed.canvas,
-        RECT {
-            left: 0,
-            top: 0,
-            right: cw,
-            bottom: ch,
-        },
-        x,
-        y,
-        cw,
-        ch,
-    );
+    // The area itself, with everything baked into it so far. Only the part
+    // that overlaps the dirty rectangle is copied.
+    let lx = x.max(dirty.left);
+    let ly = y.max(dirty.top);
+    let rx = (x + cw).min(dirty.right);
+    let by = (y + ch).min(dirty.bottom);
+    if rx > lx && by > ly {
+        gdi::blit(
+            dc,
+            &ed.canvas,
+            RECT {
+                left: lx - x,
+                top: ly - y,
+                right: rx - x,
+                bottom: by - y,
+            },
+            lx,
+            ly,
+            rx - lx,
+            by - ly,
+        );
+    }
 
     // Edges, so the area stays readable against the dimmed desktop.
     gdi::fill(dc, RECT { left: x, top: y, right: x + cw, bottom: y + 1 }, ACCENT);
