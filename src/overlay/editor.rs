@@ -255,6 +255,7 @@ pub struct Layout {
     pub handle: RECT,
 }
 
+
 pub fn layout(selection: RectI, scale: f32, monitor: RectI) -> Layout {
     let px = |v: f32| (v * scale).round() as i32;
     let button = px(28.0);
@@ -264,55 +265,74 @@ pub fn layout(selection: RectI, scale: f32, monitor: RectI) -> Layout {
     let dot_gap = px(7.0);
     let section = px(10.0);
     let margin = px(8.0);
+    let spacing = px(10.0);
 
-    let width = pad * 2
-        + button * 3
-        + gap * 2
-        + dot * 5
-        + dot_gap * 4
-        + section * 2
-        + gap * 2
-        + button;
-    let height = pad * 2 + button;
+    // Horizontal bar: tools, colours, confirm in one row.
+    let h_width = pad * 2 + button * 4 + gap * 2 + section * 2 + dot * 5 + dot_gap * 4;
+    let h_height = pad * 2 + button;
+    // Vertical bar: one column, used beside the selection.
+    let v_width = pad * 2 + button;
+    let v_height = pad * 2 + button * 4 + gap * 2 + section * 2 + dot * 5 + dot_gap * 4;
 
-    // Prefer the space outside the selection: above it, then below it, then
-    // either side. Only when nothing fits does the toolbar have to overlap the
-    // image, and then it stays folded into a handle.
-    let centered_left = (selection.x + (selection.w - width) / 2).clamp(
-        monitor.x + px(4.0),
-        (monitor.right() - width - px(4.0)).max(monitor.x),
-    );
-    let side_top = (selection.y + (selection.h - height) / 2).clamp(
-        monitor.y + px(4.0),
-        (monitor.y + monitor.h - height - px(4.0)).max(monitor.y),
-    );
-    let above = selection.y - height - px(10.0);
-    let below = selection.y + selection.h + px(10.0);
-    let left_side = selection.x - width - px(10.0);
-    let right_side = selection.x + selection.w + px(10.0);
+    let centered_left = |width: i32| {
+        (selection.x + (selection.w - width) / 2).clamp(
+            monitor.x + px(4.0),
+            (monitor.right() - width - px(4.0)).max(monitor.x),
+        )
+    };
+    let centered_top = |height: i32| {
+        (selection.y + (selection.h - height) / 2).clamp(
+            monitor.y + px(4.0),
+            (monitor.y + monitor.h - height - px(4.0)).max(monitor.y),
+        )
+    };
+
+    // Prefer the space outside the selection: above it, then below it (row),
+    // then either side (column). Only when nothing fits does the toolbar have
+    // to overlap the image, and then it stays folded into a handle.
+    let above = selection.y - h_height - spacing;
+    let below = selection.y + selection.h + spacing;
+    let left_side = selection.x - v_width - spacing;
+    let right_side = selection.x + selection.w + spacing;
 
     let collapsed;
-    let (left, top);
+    let vertical;
+    let (left, top, width, height);
     if above >= monitor.y + px(4.0) {
-        left = centered_left;
+        width = h_width;
+        height = h_height;
+        vertical = false;
+        collapsed = false;
+        left = centered_left(width);
         top = above;
+    } else if below + h_height <= monitor.y + monitor.h - px(4.0) {
+        width = h_width;
+        height = h_height;
+        vertical = false;
         collapsed = false;
-    } else if below + height <= monitor.y + monitor.h - px(4.0) {
-        left = centered_left;
+        left = centered_left(width);
         top = below;
-        collapsed = false;
     } else if left_side >= monitor.x + px(4.0) {
+        width = v_width;
+        height = v_height;
+        vertical = true;
+        collapsed = false;
         left = left_side;
-        top = side_top;
+        top = centered_top(height);
+    } else if right_side + v_width <= monitor.x + monitor.w - px(4.0) {
+        width = v_width;
+        height = v_height;
+        vertical = true;
         collapsed = false;
-    } else if right_side + width <= monitor.x + monitor.w - px(4.0) {
         left = right_side;
-        top = side_top;
-        collapsed = false;
+        top = centered_top(height);
     } else {
-        left = centered_left;
-        top = selection.y + px(8.0);
+        width = h_width;
+        height = h_height;
+        vertical = false;
         collapsed = true;
+        left = centered_left(width);
+        top = selection.y + px(8.0);
     }
 
     let bar = RECT {
@@ -331,42 +351,80 @@ pub fn layout(selection: RectI, scale: f32, monitor: RectI) -> Layout {
         bottom: selection.y + margin + button,
     };
 
-    let row = top + pad;
-    let mut x = left + pad;
     let mut tools = [(Tool::Pen, RECT::default()); 3];
-    for (slot, tool) in tools.iter_mut().zip([Tool::Pen, Tool::Arrow, Tool::Rect]) {
-        *slot = (
-            tool,
-            RECT {
-                left: x,
-                top: row,
-                right: x + button,
-                bottom: row + button,
-            },
-        );
-        x += button + gap;
-    }
-
-    x += section - gap;
-    let dot_top = row + (button - dot) / 2;
     let mut colors = [RECT::default(); 5];
-    for rect in colors.iter_mut() {
-        *rect = RECT {
-            left: x,
-            top: dot_top,
-            right: x + dot,
-            bottom: dot_top + dot,
-        };
-        x += dot + dot_gap;
-    }
+    let confirm;
 
-    x += section;
-    let confirm = RECT {
-        left: x,
-        top: row,
-        right: x + button,
-        bottom: row + button,
-    };
+    if vertical {
+        let mut y = top + pad;
+        for (slot, tool) in tools.iter_mut().zip([Tool::Pen, Tool::Arrow, Tool::Rect]) {
+            *slot = (
+                tool,
+                RECT {
+                    left: left + pad,
+                    top: y,
+                    right: left + pad + button,
+                    bottom: y + button,
+                },
+            );
+            y += button + gap;
+        }
+
+        y += section - gap;
+        let dot_left = left + pad + (button - dot) / 2;
+        for rect in colors.iter_mut() {
+            *rect = RECT {
+                left: dot_left,
+                top: y,
+                right: dot_left + dot,
+                bottom: y + dot,
+            };
+            y += dot + dot_gap;
+        }
+
+        y += section - dot_gap;
+        confirm = RECT {
+            left: left + pad,
+            top: y,
+            right: left + pad + button,
+            bottom: y + button,
+        };
+    } else {
+        let row = top + pad;
+        let mut x = left + pad;
+        for (slot, tool) in tools.iter_mut().zip([Tool::Pen, Tool::Arrow, Tool::Rect]) {
+            *slot = (
+                tool,
+                RECT {
+                    left: x,
+                    top: row,
+                    right: x + button,
+                    bottom: row + button,
+                },
+            );
+            x += button + gap;
+        }
+
+        x += section - gap;
+        let dot_top = row + (button - dot) / 2;
+        for rect in colors.iter_mut() {
+            *rect = RECT {
+                left: x,
+                top: dot_top,
+                right: x + dot,
+                bottom: dot_top + dot,
+            };
+            x += dot + dot_gap;
+        }
+
+        x += section - dot_gap;
+        confirm = RECT {
+            left: x,
+            top: row,
+            right: x + button,
+            bottom: row + button,
+        };
+    }
 
     Layout {
         bar,
