@@ -1,0 +1,319 @@
+//! Silent self-update from the project's GitHub Releases.
+//!
+//! On startup, and then every few hours, a background thread asks GitHub for
+//! the latest release. When its tag is newer than this build, the release's
+//! `clipo.exe` asset is downloaded, swapped in beside the running exe and a
+//! fresh copy is started. The new copy waits for the old process to exit,
+//! takes the single-instance mutex and shows an "Updated" toast.
+
+use std::time::Duration;
+
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Networking::WinHttp::*;
+use windows::core::{PCWSTR, w};
+
+use crate::controller::trace;
+
+pub const REPO_URL: &str = "https://github.com/alper-dev/clipo";
+const API_HOST: &str = "api.github.com";
+const API_PATH: &str = "/repos/alper-dev/clipo/releases/latest";
+const ASSET_NAME: &str = "clipo.exe";
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+const FIRST_CHECK_DELAY: Duration = Duration::from_secs(4);
+
+/// Start the background checker. It lives for the whole process and never
+/// touches the UI itself; a successful update only posts the quit command.
+pub fn start_background(controller: HWND) {
+    let hwnd = controller.0 as isize;
+    std::thread::spawn(move || {
+        std::thread::sleep(FIRST_CHECK_DELAY);
+        loop {
+            if check_and_apply(hwnd) {
+                break;
+            }
+            std::thread::sleep(CHECK_EVERY);
+        }
+    });
+}
+
+/// One check: returns true when an update was installed and this process is
+/// about to exit.
+fn check_and_apply(hwnd: isize) -> bool {
+    let Some(body) = http_get(API_HOST, API_PATH) else {
+        trace("update: check failed (no response)");
+        return false;
+    };
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        trace("update: release JSON was not readable");
+        return false;
+    };
+    let Some(tag) = json.get("tag_name").and_then(|v| v.as_str()) else {
+        trace("update: release has no tag");
+        return false;
+    };
+    if !is_newer(tag, env!("CARGO_PKG_VERSION")) {
+        trace(&format!("update: up to date ({tag})"));
+        return false;
+    }
+    trace(&format!("update: found {tag}"));
+    let Some(url) = asset_url(&json, tag) else {
+        trace("update: release has no clipo.exe asset");
+        return false;
+    };
+    let Some((host, path)) = split_https(&url) else {
+        trace(&format!("update: asset url not https: {url}"));
+        return false;
+    };
+    let Some(bytes) = http_get(&host, &path) else {
+        trace("update: download failed");
+        return false;
+    };
+    if bytes.len() < 100_000 || bytes.first_chunk::<2>() != Some(b"MZ") {
+        trace(&format!("update: downloaded file is not an exe ({} bytes)", bytes.len()));
+        return false;
+    }
+    if !apply_update(&bytes, hwnd) {
+        trace("update: could not replace the exe");
+        return false;
+    }
+    trace(&format!("update: installed {tag}, restarting"));
+    true
+}
+
+/// The download URL of the release's Windows exe asset.
+fn asset_url(json: &serde_json::Value, _tag: &str) -> Option<String> {
+    let assets = json.get("assets")?.as_array()?;
+    let exact = assets
+        .iter()
+        .find(|a| a.get("name").and_then(|n| n.as_str()) == Some(ASSET_NAME));
+    let pick = exact.or_else(|| {
+        assets.iter().find(|a| {
+            a.get("name")
+                .and_then(|n| n.as_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(ASSET_NAME))
+        })
+    })?;
+    pick.get("browser_download_url")?.as_str().map(str::to_string)
+}
+
+/// Replace the running exe with `bytes`, start the new copy and ask the old
+/// process to quit. On Windows a running exe can be renamed, so the old file
+/// becomes `<exe>.old` and the new one takes its place.
+fn apply_update(bytes: &[u8], hwnd: isize) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(new_path) = sibling(&exe, ".new") else {
+        return false;
+    };
+    let Some(old_path) = sibling(&exe, ".old") else {
+        return false;
+    };
+    let _ = std::fs::remove_file(&new_path);
+    if std::fs::write(&new_path, bytes).is_err() {
+        return false;
+    }
+    let _ = std::fs::remove_file(&old_path);
+    if std::fs::rename(&exe, &old_path).is_err() {
+        let _ = std::fs::remove_file(&new_path);
+        return false;
+    }
+    if std::fs::rename(&new_path, &exe).is_err() {
+        let _ = std::fs::rename(&old_path, &exe);
+        let _ = std::fs::remove_file(&new_path);
+        return false;
+    }
+    let spawned = std::process::Command::new(&exe)
+        .arg("--retry-mutex")
+        .arg("--just-updated")
+        .spawn();
+    if spawned.is_err() {
+        // Put the old exe back so a failed start cannot leave the user stuck.
+        let _ = std::fs::remove_file(&exe);
+        let _ = std::fs::rename(&old_path, &exe);
+        return false;
+    }
+    // Post Quit to the controller window; it closes windows and leaves the
+    // loop, releasing the single-instance mutex for the new process.
+    unsafe {
+        let controller = HWND(hwnd as *mut core::ffi::c_void);
+        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+            Some(controller),
+            crate::app::WM_CLIPO,
+            windows::Win32::Foundation::WPARAM(crate::app::Command::Quit as usize),
+            windows::Win32::Foundation::LPARAM(0),
+        );
+    }
+    true
+}
+
+/// Path of the exe with an extra suffix on its file name: `clipo.exe` ->
+/// `clipo.exe.new`.
+fn sibling(exe: &std::path::Path, suffix: &str) -> Option<std::path::PathBuf> {
+    let name = exe.file_name()?.to_string_lossy();
+    Some(exe.with_file_name(format!("{name}{suffix}")))
+}
+
+/// Remove leftovers from an earlier update (`<exe>.old`, `<exe>.new`).
+pub fn clean_leftovers() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    for suffix in [".old", ".new"] {
+        if let Some(path) = sibling(&exe, suffix) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn split_https(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/')?;
+    if host.is_empty() {
+        return None;
+    }
+    Some((host.to_string(), format!("/{path}")))
+}
+
+/// A small semver-style comparison: `v0.2.0` is newer than `0.1.0`.
+pub fn is_newer(latest: &str, current: &str) -> bool {
+    parse_version(latest) > parse_version(current)
+}
+
+fn parse_version(text: &str) -> (u32, u32, u32) {
+    let trimmed = text.trim().trim_start_matches(['v', 'V']);
+    // Stop at a pre-release suffix so `1.0.0-beta` reads as `1.0.0`.
+    let core = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
+    let mut parts = core.split('.').map(|p| {
+        let digits: String = p.chars().take_while(|c| c.is_ascii_digit()).collect();
+        digits.parse::<u32>().unwrap_or(0)
+    });
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+/// HTTP GET over WinHTTP with automatic proxy detection and system TLS.
+fn http_get(host: &str, path: &str) -> Option<Vec<u8>> {
+    unsafe {
+        let session = WinHttpOpen(
+            w!("clipo-updater"),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            return None;
+        }
+        let result = http_get_inner(session, host, path);
+        let _ = WinHttpCloseHandle(session);
+        result
+    }
+}
+
+unsafe fn http_get_inner(
+    session: *mut core::ffi::c_void,
+    host: &str,
+    path: &str,
+) -> Option<Vec<u8>> {
+    unsafe {
+        let host_w = windows::core::HSTRING::from(host);
+        let path_w = windows::core::HSTRING::from(path);
+        let connect = WinHttpConnect(session, &host_w, 443, 0);
+        if connect.is_null() {
+            return None;
+        }
+        let request = WinHttpOpenRequest(
+            connect,
+            w!("GET"),
+            &path_w,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        );
+        if request.is_null() {
+            let _ = WinHttpCloseHandle(connect);
+            return None;
+        }
+        let outcome = (|| {
+            WinHttpSendRequest(request, None, None, 0, 0, 0).ok()?;
+            WinHttpReceiveResponse(request, std::ptr::null_mut()).ok()?;
+            let mut status = 0u32;
+            let mut len = std::mem::size_of::<u32>() as u32;
+            WinHttpQueryHeaders(
+                request,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status as *mut u32 as *mut core::ffi::c_void),
+                &mut len,
+                std::ptr::null_mut(),
+            )
+            .ok()?;
+            if status != 200 {
+                return None;
+            }
+            let mut body = Vec::new();
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                let mut read = 0u32;
+                WinHttpReadData(
+                    request,
+                    buf.as_mut_ptr() as *mut core::ffi::c_void,
+                    buf.len() as u32,
+                    &mut read,
+                )
+                .ok()?;
+                if read == 0 {
+                    break;
+                }
+                body.extend_from_slice(&buf[..read as usize]);
+            }
+            Some(body)
+        })();
+        let _ = WinHttpCloseHandle(request);
+        let _ = WinHttpCloseHandle(connect);
+        outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newer_versions_are_detected() {
+        assert!(is_newer("v0.2.0", "0.1.0"));
+        assert!(is_newer("1.0", "0.9.9"));
+        assert!(is_newer("v0.1.1", "0.1.0"));
+        assert!(!is_newer("v0.1.0", "0.1.0"));
+        assert!(!is_newer("v0.0.9", "0.1.0"));
+        assert!(!is_newer("garbage", "0.1.0"));
+    }
+
+    #[test]
+    fn asset_url_picks_clipo_exe() {
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{"tag_name":"v0.2.0","assets":[
+                {"name":"notes.txt","browser_download_url":"https://example.com/notes.txt"},
+                {"name":"clipo.exe","browser_download_url":"https://example.com/clipo.exe"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            asset_url(&json, "v0.2.0").as_deref(),
+            Some("https://example.com/clipo.exe")
+        );
+    }
+
+    #[test]
+    fn https_urls_split_into_host_and_path() {
+        let (host, path) = split_https("https://github.com/x/y/clipo.exe").unwrap();
+        assert_eq!(host, "github.com");
+        assert_eq!(path, "/x/y/clipo.exe");
+        assert!(split_https("http://example.com").is_none());
+    }
+}

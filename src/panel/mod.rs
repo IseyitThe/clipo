@@ -70,6 +70,7 @@ enum Hit {
     CaptureFullscreen,
     Record,
     Settings,
+    StarGithub,
     Home,
     LangEn,
     LangTr,
@@ -588,6 +589,7 @@ fn action(hit: Hit) {
         Hit::ThemeSystem => update(|s| s.theme = ThemeMode::System),
         Hit::ThemeDark => update(|s| s.theme = ThemeMode::Dark),
         Hit::ThemeLight => update(|s| s.theme = ThemeMode::Light),
+        Hit::StarGithub => files::open_url(crate::update::REPO_URL),
         Hit::ToggleCopy => update(|s| s.copy_to_clipboard = !s.copy_to_clipboard),
         Hit::ToggleSave => update(|s| s.save_to_file = !s.save_to_file),
         Hit::ToggleCursor => update(|s| s.include_cursor = !s.include_cursor),
@@ -764,6 +766,12 @@ fn draw_home(
     );
 
     
+    ui.glyph_button(
+        Hit::StarGithub,
+        "g.star",
+        root.at(PANEL_W - 20.0 - 28.0 - 34.0, 14.0, 28.0, 28.0),
+        "star",
+    );
     ui.glyph_button(
         Hit::Settings,
         "g.settings",
@@ -1316,6 +1324,16 @@ fn draw_settings(
         ui.p.text_faint,
     );
     y += 72.0;
+    let star = i18n::t("settings.star_github");
+    let star_w = (36.0 + star.chars().count() as f32 * 7.4).max(120.0);
+    ui.button(
+        Hit::StarGithub,
+        "b.star",
+        Rect::new(content.left + 4.0, y, star_w, 32.0),
+        &star,
+        false,
+    );
+    y += 50.0;
 
     ui.clip = root;
     ui.r.pop_clip();

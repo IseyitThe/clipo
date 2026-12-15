@@ -23,6 +23,7 @@ mod storage;
 mod theme;
 mod toast;
 mod tray;
+mod update;
 
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::HiDpi::{

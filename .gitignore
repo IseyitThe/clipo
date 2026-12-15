@@ -1,9 +1,22 @@
-/target
+# Build output
+/target/
+
+# Rust / Cargo local bits
+*.pdb
 *.tmp
+
+# Editors and IDEs
 .vs/
 .idea/
+.vscode/
 *.user
+*.suo
 
-# Full icon font; only the subset is embedded. Keep the source out of git.
+# OS clutter
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Full source fonts: only the embedded subsets are tracked.
 assets/fonts/lucide.ttf
 assets/fonts/Outfit\[wght\].ttf

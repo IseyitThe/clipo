@@ -21,6 +21,20 @@ pub fn open(path: &str) {
     }
 }
 
+/// Open a URL with the default browser.
+pub fn open_url(url: &str) {
+    unsafe {
+        ShellExecuteW(
+            None,
+            &HSTRING::from("open"),
+            &HSTRING::from(url),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
 /// Open the containing folder with the file selected.
 pub fn reveal(path: &str) {
     if !std::path::Path::new(path).exists() {

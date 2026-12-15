@@ -36,6 +36,12 @@ pub fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let wants_settings = args.iter().any(|a| a == "--settings");
     let wants_panel = args.iter().any(|a| a == "--panel") || wants_settings;
+    let retry_mutex = args.iter().any(|a| a == "--retry-mutex");
+    let just_updated = args.iter().any(|a| a == "--just-updated");
+
+    // A previous update leaves its old exe behind; clean it up now that no
+    // one is using it.
+    crate::update::clean_leftovers();
 
     if args.iter().any(|a| a == "--dump-icon") {
         let path = std::env::temp_dir().join("clipo-icon.png");
@@ -46,10 +52,21 @@ pub fn run() -> Result<()> {
 
     unsafe {
         // Single instance.
-        // Held for the process lifetime so a second copy exits early.
-        let _mutex = CreateMutexW(None, true, MUTEX)?;
-        // Capture once: any call in between can overwrite the last error.
-        let last = GetLastError();
+        // Held for the process lifetime so a second copy exits early. The copy
+        // started by the updater retries briefly while the old one exits.
+        let mut tries = 0;
+        let (_mutex, last) = loop {
+            let mutex = CreateMutexW(None, true, MUTEX)?;
+            // Capture once: any call in between can overwrite the last error.
+            let last = GetLastError();
+            if last == windows::Win32::Foundation::ERROR_ALREADY_EXISTS && retry_mutex && tries < 60 {
+                let _ = CloseHandle(mutex);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                tries += 1;
+                continue;
+            }
+            break (mutex, last);
+        };
         if last == windows::Win32::Foundation::ERROR_ALREADY_EXISTS {
             forward_to_running_instance(wants_settings);
             return Ok(());
@@ -119,6 +136,9 @@ pub fn run() -> Result<()> {
         };
         let mut hotkeys = Hotkeys::register(hwnd, &bindings);
 
+        // Silent update checks in the background.
+        crate::update::start_background(hwnd);
+
         if args.iter().any(|a| a == "--tray-rect") {
             let rect = crate::tray::icon_rect(hwnd);
             eprintln!("[clipo] tray rect {rect:?}");
@@ -129,6 +149,11 @@ pub fn run() -> Result<()> {
         }
         if wants_settings {
             Command::OpenSettings.post(hwnd);
+        }
+
+        if just_updated {
+            let title = i18n::t("toast.updated").replace("{v}", env!("CARGO_PKG_VERSION"));
+            crate::toast::show(crate::toast::Kind::Success, &title, None);
         }
 
         trace("startup: entering message loop");
