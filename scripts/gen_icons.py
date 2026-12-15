@@ -58,7 +58,7 @@ ICONS = [
     "square",
     "undo-2",
     "type",
-    "grid-2x2",
+    "opacity",
 ]
 
 
