@@ -23,6 +23,9 @@ use crate::{i18n, state};
 
 const CLASS: PCWSTR = w!("clipo.overlay");
 
+/// Timer that advances the quick editor's toolbar hover fades.
+const TIMER_HOVER: usize = 1;
+
 const ACCENT: u32 = 0x00FF8B6E; // matches the panel accent, 0x00BBGGRR
 const HINT_BG: u32 = 0x00_1A_1A_1F;
 const TEXT: u32 = 0x00F2F2F5;
@@ -384,10 +387,49 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
+            WM_TIMER if wparam.0 == TIMER_HOVER => {
+                let (dirty, done) = SESSION.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let Some(session) = guard.as_mut() else {
+                        return (None, true);
+                    };
+                    let now = std::time::Instant::now();
+                    let Session { editor, monitors, .. } = session;
+                    let Some(ed) = editor.as_mut() else {
+                        return (None, true);
+                    };
+                    let dt = (now - ed.hover_tick).as_secs_f32().clamp(0.001, 0.05);
+                    ed.hover_tick = now;
+                    let moving = ed.step_hover(dt);
+                    let monitor = editor::monitor_for(
+                        monitors,
+                        ed.origin.0 + ed.size.0 / 2,
+                        ed.origin.1 + ed.size.1 / 2,
+                    );
+                    let layout = editor::layout(ed.rect(), ed.scale, monitor);
+                    let bar = RectI::new(
+                        layout.bar.left,
+                        layout.bar.top,
+                        layout.bar.right - layout.bar.left,
+                        layout.bar.bottom - layout.bar.top,
+                    );
+                    (Some(grow_rect(bar, 4)), !moving)
+                });
+                if let Some(rect) = dirty {
+                    invalidate_region(rect);
+                }
+                if done {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_HOVER);
+                    }
+                }
+                LRESULT(0)
+            }
             WM_MOUSEMOVE => {
                 let (x, y) = virtual_point(hwnd, lparam);
                 let mut redraw_all = false;
                 let mut dirty: Option<RectI> = None;
+                let mut arm_hover = false;
                 SESSION.with(|cell| {
                     let mut guard = cell.borrow_mut();
                     let Some(session) = guard.as_mut() else {
@@ -396,15 +438,45 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let moved = session.cursor != (x, y);
                     session.cursor = (x, y);
 
-                    let Session { editor, .. } = session;
+                    let Session {
+                        editor, monitors, ..
+                    } = session;
                     if let Some(ed) = editor.as_mut() {
+                        let monitor = editor::monitor_for(
+                            monitors,
+                            ed.origin.0 + ed.size.0 / 2,
+                            ed.origin.1 + ed.size.1 / 2,
+                        );
+                        let layout = editor::layout(ed.rect(), ed.scale, monitor);
+                        let bar = RectI::new(
+                            layout.bar.left,
+                            layout.bar.top,
+                            layout.bar.right - layout.bar.left,
+                            layout.bar.bottom - layout.bar.top,
+                        );
+
+                        // Hover fade target for the toolbar; only while the
+                        // pointer is free (not drawing or dragging).
+                        let hover_now = if ed.current.is_none() && ed.grab.is_none() {
+                            editor::item_at(&layout, x, y)
+                        } else {
+                            None
+                        };
+                        if ed.set_hover(hover_now) {
+                            arm_hover = true;
+                            dirty = Some(grow_rect(bar, 4));
+                        }
+
                         if ed.current.is_some() {
                             ed.drag(x, y);
                             // Only the shape being drawn changed: repaint its
                             // box, with room for the stroke and the arrow head.
                             if let Some(shape) = ed.current.as_ref() {
                                 if let Some(bbox) = shape_bbox(shape, ed.scale) {
-                                    dirty = Some(bbox);
+                                    dirty = Some(match dirty {
+                                        Some(old) => union_rect(old, bbox),
+                                        None => bbox,
+                                    });
                                 } else {
                                     redraw_all = true;
                                 }
@@ -419,7 +491,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 // The toolbar travels with the area, so cover
                                 // both positions plus a margin for it.
                                 let margin = (90.0 * ed.scale).round() as i32;
-                                dirty = Some(grow_rect(union_rect(before, after), margin));
+                                let moved_area = grow_rect(union_rect(before, after), margin);
+                                dirty = Some(match dirty {
+                                    Some(old) => union_rect(old, moved_area),
+                                    None => moved_area,
+                                });
                             }
                             return;
                         }
@@ -429,14 +505,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         redraw_all = true;
                     }
                 });
+                if arm_hover {
+                    unsafe {
+                        SetTimer(Some(hwnd), TIMER_HOVER, 16, None);
+                    }
+                }
                 if redraw_all {
                     invalidate_all();
                 } else if let Some(rect) = dirty {
                     invalidate_region(rect);
                 }
                 LRESULT(0)
-            }
-            WM_LBUTTONDOWN => {
+            }            WM_LBUTTONDOWN => {
                 let (x, y) = virtual_point(hwnd, lparam);
                 let mut confirm = false;
                 let changed = SESSION.with(|cell| {
@@ -667,7 +747,7 @@ fn refresh_cursor() {
             ed.origin.1 + ed.size.1 / 2,
         );
         let layout = editor::layout(ed.rect(), ed.scale, monitor);
-        if editor::hit_test(&layout, cx, cy).is_some() {
+        if editor::pointer_over(&layout, cx, cy) || editor::hit_test(&layout, cx, cy).is_some() {
             return 1;
         }
         if ed.space && ed.inside_or_near(cx, cy) {
@@ -1002,6 +1082,7 @@ fn paint_editor(
             &shifted,
             ed.tool,
             ed.color,
+            &ed.hover,
             &session.hint_icon,
         );
     }

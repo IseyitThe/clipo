@@ -24,7 +24,9 @@ pub enum MiniGlyph {
 }
 
 pub struct Anims {
-    items: HashMap<&'static str, (f32, f32)>,
+    /// Keyed by a type name and a slot, so several rows of the same kind (the
+    /// recent list) each keep their own hover value instead of sharing one.
+    items: HashMap<(u32, &'static str), (f32, f32)>,
 }
 
 impl Anims {
@@ -35,7 +37,11 @@ impl Anims {
     }
 
     pub fn goal(&mut self, id: &'static str, goal: f32) -> f32 {
-        let entry = self.items.entry(id).or_insert((goal, goal));
+        self.goal_slot(0, id, goal)
+    }
+
+    pub fn goal_slot(&mut self, slot: u32, id: &'static str, goal: f32) -> f32 {
+        let entry = self.items.entry((slot, id)).or_insert((goal, goal));
         entry.1 = goal;
         entry.0
     }
@@ -57,7 +63,7 @@ impl Anims {
     }
 
     pub fn set(&mut self, id: &'static str, value: f32) {
-        self.items.insert(id, (value, value));
+        self.items.insert((0, id), (value, value));
     }
 }
 
@@ -77,11 +83,25 @@ impl<H: Copy + Eq> Ui<'_, H> {
 
     /// Register a hit and animate hover towards 1 or 0.
     pub fn interact(&mut self, hit: H, key: &'static str, rect: Rect) -> (bool, f32) {
+        self.interact_at(hit, key, 0, rect)
+    }
+
+    /// Like `interact`, but with a slot number so repeated rows keep separate
+    /// hover animations while sharing one name.
+    pub fn interact_at(
+        &mut self,
+        hit: H,
+        key: &'static str,
+        slot: u32,
+        rect: Rect,
+    ) -> (bool, f32) {
         let hovered = self.hovered(rect) && self.clip.contains(self.mouse.0, self.mouse.1);
         if self.clip.intersects(&rect) {
             self.hits.push((hit, rect));
         }
-        let current = self.anims.goal(key, if hovered { 1.0 } else { 0.0 });
+        let current = self
+            .anims
+            .goal_slot(slot, key, if hovered { 1.0 } else { 0.0 });
         (hovered, ease_out(current))
     }
 

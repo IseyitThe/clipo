@@ -199,8 +199,17 @@ pub struct Renderer {
     alpha: u8,
     brushes: Vec<(Rgba, ID2D1SolidColorBrush)>,
     formats: Vec<(Font, IDWriteTextFormat)>,
+    /// Text layouts and measurements reused across frames. Scrolling repaints
+    /// the same strings many times, and building a DirectWrite layout for
+    /// every string every frame was the bulk of the paint cost.
+    layouts: std::collections::HashMap<TextKey, IDWriteTextLayout>,
+    measures: std::collections::HashMap<TextKey, (f32, f32)>,
     size: (u32, u32),
 }
+
+/// Key for the text caches: the string, font, and the box or width it is laid
+/// out in. Floats are kept as bits so the key can be hashed.
+type TextKey = (String, &'static str, u32, bool, bool, u32, u32);
 
 impl Renderer {
     pub unsafe fn new(hwnd: HWND) -> Result<Self> {
@@ -249,6 +258,8 @@ impl Renderer {
             alpha: 255,
             brushes: Vec::new(),
             formats: Vec::new(),
+            layouts: std::collections::HashMap::new(),
+            measures: std::collections::HashMap::new(),
             size,
         };
         renderer.allocate();
@@ -542,29 +553,49 @@ impl Renderer {
     }
 
     pub fn text(&mut self, text: &str, font: Font, rect: Rect, color: Rgba) {
-        let format = self.format(&font);
         let brush = self.brush(color);
-        let utf16: Vec<u16> = text.encode_utf16().collect();
         // DirectWrite only picks up the bundled typeface through a layout, so
-        // every string goes through IDWriteTextLayout.
+        // every string goes through IDWriteTextLayout. Building one is not
+        // cheap, so identical draws reuse the layout from the previous frame.
         let width = rect.width().max(1.0);
         let height = rect.height().max(font.size * 1.8);
-        let Ok(layout) =
-            (unsafe { self.dwrite.CreateTextLayout(&utf16, &format, width, height) })
-        else {
-            return;
-        };
-        if let Some(collection) = &self.collection {
-            unsafe {
-                let _ = layout.SetFontCollection(
-                    collection,
-                    DWRITE_TEXT_RANGE {
-                        startPosition: 0,
-                        length: u32::MAX,
-                    },
-                );
-            }
+        let key: TextKey = (
+            text.to_string(),
+            font.family,
+            font.size.to_bits(),
+            font.bold,
+            font.wrap,
+            width.to_bits(),
+            height.to_bits(),
+        );
+        if self.layouts.len() > 600 {
+            self.layouts.clear();
         }
+        let layout = match self.layouts.get(&key) {
+            Some(existing) => existing.clone(),
+            None => {
+                let format = self.format(&font);
+                let utf16: Vec<u16> = text.encode_utf16().collect();
+                let Ok(layout) =
+                    (unsafe { self.dwrite.CreateTextLayout(&utf16, &format, width, height) })
+                else {
+                    return;
+                };
+                if let Some(collection) = &self.collection {
+                    unsafe {
+                        let _ = layout.SetFontCollection(
+                            collection,
+                            DWRITE_TEXT_RANGE {
+                                startPosition: 0,
+                                length: u32::MAX,
+                            },
+                        );
+                    }
+                }
+                self.layouts.insert(key, layout.clone());
+                layout
+            }
+        };
         unsafe {
             self.target.DrawTextLayout(
                 windows::Foundation::Numerics::Vector2 {
@@ -721,8 +752,25 @@ impl Renderer {
         }
     }
 
-    /// Measure text without drawing, using the same format cache.
+    /// Measure text without drawing, using the same format and measurement
+    /// caches. Centred text measures and then draws, so without this every
+    /// centred string built two layouts per frame.
     pub fn measure(&mut self, text: &str, font: &Font, max_width: f32) -> (f32, f32) {
+        let key: TextKey = (
+            text.to_string(),
+            font.family,
+            font.size.to_bits(),
+            font.bold,
+            font.wrap,
+            max_width.to_bits(),
+            0,
+        );
+        if let Some(&cached) = self.measures.get(&key) {
+            return cached;
+        }
+        if self.measures.len() > 600 {
+            self.measures.clear();
+        }
         let format = self.format(font);
         let utf16: Vec<u16> = text.encode_utf16().collect();
         let Ok(layout) =
@@ -747,7 +795,9 @@ impl Renderer {
                 return (0.0, 0.0);
             }
         }
-        (metrics.widthIncludingTrailingWhitespace, metrics.height)
+        let result = (metrics.widthIncludingTrailingWhitespace, metrics.height);
+        self.measures.insert(key, result);
+        result
     }
 
     pub fn push_clip(&self, rect: Rect) {

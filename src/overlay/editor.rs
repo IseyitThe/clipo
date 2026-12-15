@@ -4,6 +4,8 @@
 //! Shapes are kept in canvas-local pixels, and the canvas holds the area itself,
 //! so the annotated result is just the canvas when the user confirms.
 
+use std::time::Instant;
+
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::HDC;
 
@@ -91,6 +93,10 @@ pub struct Editor {
     grab_start: (i32, i32),
     /// True while Space is held: dragging inside moves the area.
     pub space: bool,
+    /// Hover fade per toolbar item: 3 tools, 5 colours, confirm.
+    pub hover: [f32; 9],
+    pub hover_target: Option<usize>,
+    pub hover_tick: Instant,
 }
 
 fn desktop_bounds(monitors: &[Monitor], fallback: RectI) -> RectI {
@@ -137,6 +143,9 @@ impl Editor {
             grab_rect: rect,
             grab_start: (0, 0),
             space: false,
+            hover: [0.0; 9],
+            hover_target: None,
+            hover_tick: Instant::now(),
         };
         editor.restore();
         Some(editor)
@@ -214,6 +223,34 @@ impl Editor {
 
     pub fn end_grab(&mut self) {
         self.grab = None;
+    }
+
+    /// Point the hover fade at a toolbar item, or at nothing. Returns true
+    /// when the target changed, which is the signal to run the hover timer.
+    pub fn set_hover(&mut self, target: Option<usize>) -> bool {
+        if self.hover_target == target {
+            return false;
+        }
+        self.hover_target = target;
+        self.hover_tick = Instant::now();
+        true
+    }
+
+    /// Advance the hover fades. True while anything is still moving.
+    pub fn step_hover(&mut self, dt: f32) -> bool {
+        let speed = (dt * 18.0).clamp(0.0, 1.0);
+        let mut moving = false;
+        for (i, value) in self.hover.iter_mut().enumerate() {
+            let goal = if self.hover_target == Some(i) { 1.0 } else { 0.0 };
+            let delta = goal - *value;
+            if delta.abs() > 0.004 {
+                *value += delta * speed;
+                moving = true;
+            } else {
+                *value = goal;
+            }
+        }
+        moving
     }
 
     /// Follow the pointer while moving or resizing, then rebuild the canvas.
@@ -683,6 +720,36 @@ pub fn pointer_over(layout: &Layout, x: i32, y: i32) -> bool {
     inside(&layout.bar)
 }
 
+/// Toolbar item under the pointer: 0..2 tools, 3..7 colours, 8 confirm.
+pub fn item_at(layout: &Layout, x: i32, y: i32) -> Option<usize> {
+    let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    for (i, (_, rect)) in layout.tools.iter().enumerate() {
+        if inside(rect) {
+            return Some(i);
+        }
+    }
+    for (i, rect) in layout.colors.iter().enumerate() {
+        if inside(rect) {
+            return Some(3 + i);
+        }
+    }
+    if inside(&layout.confirm) {
+        return Some(8);
+    }
+    None
+}
+
+/// Blend two 0x00BBGGRR colours.
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let channel = |shift: u32| -> u32 {
+        let av = ((a >> shift) & 0xFF) as f32;
+        let bv = ((b >> shift) & 0xFF) as f32;
+        (av + (bv - av) * t).round().clamp(0.0, 255.0) as u32
+    };
+    channel(0) | (channel(8) << 8) | (channel(16) << 16)
+}
+
 /// Paint the toolbar into an overlay's back buffer.
 pub fn draw_toolbar(
     surface: &Surface,
@@ -690,11 +757,14 @@ pub fn draw_toolbar(
     layout: &Layout,
     tool: Tool,
     color: u32,
+    hover: &[f32; 9],
     icon: &gdi::Text,
 ) {
     const BAR: u32 = 0x00_1A_1A_1F;
     const EDGE: u32 = 0x00_3A_3A44;
     const ACTIVE: u32 = 0x00_32_323A;
+    const HOVER: u32 = 0x00_34_343E;
+    const HOVER_ACTIVE: u32 = 0x00_4C_4C58;
     const ICON: u32 = 0x00_F2_F2F5;
     const ICON_DIM: u32 = 0x00_A8_A8_B2;
 
@@ -717,17 +787,25 @@ pub fn draw_toolbar(
     surface.fill_round_aa(rim, EDGE, radius + 1.0);
     surface.fill_round_aa(layout.bar, BAR, radius);
 
-    for (slot, rect) in &layout.tools {
+    for (i, (slot, rect)) in layout.tools.iter().enumerate() {
         let active = *slot == tool;
-        if active {
-            let r = (rect.right - rect.left) as f32 / 2.0;
-            surface.fill_round_aa(*rect, ACTIVE, r);
+        let h = hover[i];
+        let r = (rect.right - rect.left) as f32 / 2.0;
+        if active || h > 0.01 {
+            let base = if active { ACTIVE } else { BAR };
+            let lit = mix(base, if active { HOVER_ACTIVE } else { HOVER }, h);
+            surface.fill_round_aa(*rect, lit, r);
         }
         if let Some(glyph) = crate::icons::glyph(name(*slot)) {
             let text = glyph.to_string();
-            let (w, h) = icon.measure(dc, &text);
+            let (w, hgt) = icon.measure(dc, &text);
             let x = rect.left + ((rect.right - rect.left) - w) / 2;
-            let y = rect.top + ((rect.bottom - rect.top) - h) / 2;
+            let y = rect.top + ((rect.bottom - rect.top) - hgt) / 2;
+            let ink = if active {
+                ICON
+            } else {
+                mix(ICON_DIM, ICON, h)
+            };
             icon.draw(
                 dc,
                 &text,
@@ -735,15 +813,28 @@ pub fn draw_toolbar(
                     left: x,
                     top: y,
                     right: x + w,
-                    bottom: y + h,
+                    bottom: y + hgt,
                 },
-                if active { ICON } else { ICON_DIM },
+                ink,
                 false,
             );
         }
     }
 
-    for (rect, swatch) in layout.colors.iter().zip(PALETTE) {
+    for (i, (rect, swatch)) in layout.colors.iter().zip(PALETTE).enumerate() {
+        let h = hover[3 + i];
+        let cycle = (rect.right - rect.left) as f32;
+        if h > 0.01 {
+            // A soft halo that fades in around the swatch.
+            let grow = (1.0 + 3.0 * h).round() as i32;
+            let halo = RECT {
+                left: rect.left - grow,
+                top: rect.top - grow,
+                right: rect.right + grow,
+                bottom: rect.bottom + grow,
+            };
+            surface.fill_round_aa(halo, mix(BAR, 0x00_55_5560, h), (cycle + grow as f32 * 2.0) / 2.0);
+        }
         if swatch == color {
             let ring = RECT {
                 left: rect.left - 3,
@@ -753,14 +844,24 @@ pub fn draw_toolbar(
             };
             surface.fill_round_aa(ring, 0x00_FF_FF_FF, (ring.right - ring.left) as f32 / 2.0);
         }
-        surface.fill_round_aa(*rect, swatch, (rect.right - rect.left) as f32 / 2.0);
+        surface.fill_round_aa(*rect, swatch, cycle / 2.0);
     }
 
+    let confirm_hover = hover[8];
+    if confirm_hover > 0.01 {
+        let r = (layout.confirm.right - layout.confirm.left) as f32 / 2.0;
+        surface.fill_round_aa(
+            layout.confirm,
+            mix(BAR, HOVER, confirm_hover),
+            r,
+        );
+    }
     if let Some(glyph) = crate::icons::glyph("check") {
         let text = glyph.to_string();
         let (w, h) = icon.measure(dc, &text);
         let x = layout.confirm.left + ((layout.confirm.right - layout.confirm.left) - w) / 2;
         let y = layout.confirm.top + ((layout.confirm.bottom - layout.confirm.top) - h) / 2;
+        let ink = mix(0x00_4D_D9_4D, 0x00_6E_F0_6E, confirm_hover);
         icon.draw(
             dc,
             &text,
@@ -770,12 +871,11 @@ pub fn draw_toolbar(
                 right: x + w,
                 bottom: y + h,
             },
-            0x00_4D_D9_4D,
+            ink,
             false,
         );
     }
 }
-
 /// The monitor a point is on; falls back to the first one so a layout never
 /// runs on an empty rectangle.
 pub fn monitor_for(monitors: &[Monitor], x: i32, y: i32) -> RectI {

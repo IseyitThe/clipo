@@ -129,6 +129,9 @@ pub struct Panel {
     shown_at: Instant,
     hidden_at: Instant,
     base: (i32, i32),
+    /// Last position/size given to SetWindowPos, so idle animation ticks do
+    /// not re-place the layered window for nothing.
+    placed: (i32, i32, i32, i32),
     listening: Option<Bind>,
 }
 
@@ -202,6 +205,7 @@ pub fn show() {
         }
     });
 
+    fine_timer(true);
     unsafe {
         SetTimer(Some(hwnd), TIMER_ANIM, 15, None);
         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -236,6 +240,7 @@ pub fn hide() {
         let _ = ShowWindow(hwnd, SW_HIDE);
         let _ = KillTimer(Some(hwnd), TIMER_ANIM);
     }
+    fine_timer(false);
     PANEL.with(|cell| {
         if let Some(panel) = cell.borrow_mut().as_mut() {
             panel.visible = false;
@@ -345,6 +350,7 @@ impl Panel {
             // echo of a blur-triggered hide.
             hidden_at: Instant::now() - std::time::Duration::from_secs(60),
             base,
+            placed: (i32::MIN, i32::MIN, 0, 0),
             listening: None,
         })
     }
@@ -744,7 +750,7 @@ fn draw_home(
         let mut y = 296.0;
         for (index, (path, w, h)) in history.iter().enumerate() {
             let row = root.at(16.0, y, PANEL_W - 32.0, 64.0);
-            let (hovered, t) = ui.interact(Hit::Recent(index), "row.recent", row);
+            let (hovered, t) = ui.interact_at(Hit::Recent(index), "row.recent", index as u32, row);
             ui.card_hover(row, 16.0, t);
             let thumb = row.at(8.0, 8.0, 84.0, 48.0);
             ui.r.fill_round(thumb, 11.0, ui.p.surface_active);
@@ -1394,7 +1400,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == TIMER_ANIM => {
-                let mut apply: Option<(i32, i32, i32, i32, u8, bool)> = None;
+                let mut apply: Option<(i32, i32, i32, i32, u8, bool, bool)> = None;
                 PANEL.with(|cell| {
                     if let Some(panel) = cell.borrow_mut().as_mut() {
                         let now = Instant::now();
@@ -1431,30 +1437,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let offset = ((1.0 - eased) * 14.0) as i32;
                         let width = (PANEL_W * panel.scale).round() as i32;
                         let height = (panel.dip_height * panel.scale).round() as i32;
+                        let x = panel.base.0;
+                        let y = panel.base.1 + offset;
+                        let moved = panel.placed != (x, y, width, height);
+                        panel.placed = (x, y, width, height);
                         apply = Some((
-                            panel.base.0,
-                            panel.base.1 + offset,
+                            x,
+                            y,
                             width,
                             height,
                             alpha,
                             !moving && panel.open >= 1.0,
+                            moved,
                         ));
                     }
                 });
 
-                if let Some((x, y, w, h, _alpha, settle)) = apply {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        None,
-                        x,
-                        y,
-                        w,
-                        h,
-                        SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
+                if let Some((x, y, w, h, _alpha, settle, moved)) = apply {
+                    if moved {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            x,
+                            y,
+                            w,
+                            h,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
                     let _ = InvalidateRect(Some(hwnd), None, false);
                     if settle {
                         let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+                        fine_timer(false);
                     }
                 }
                 LRESULT(0)
@@ -1611,12 +1625,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
 }
 
+/// While an animation runs, ask Windows for 1 ms timer resolution. Without it
+/// a 15 ms timer is delivered lazily (about 10 ms then about 22 ms), which
+/// makes even a correctly eased scroll look uneven. Released when it stops.
+static FINE_TIMER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn fine_timer(on: bool) {
+    use std::sync::atomic::Ordering;
+    let was = FINE_TIMER.swap(on, Ordering::Relaxed);
+    unsafe {
+        if on && !was {
+            let _ = windows::Win32::Media::timeBeginPeriod(1);
+        } else if !on && was {
+            let _ = windows::Win32::Media::timeEndPeriod(1);
+        }
+    }
+}
+
 fn arm_animation(hwnd: HWND) {
     PANEL.with(|cell| {
         if let Some(panel) = cell.borrow_mut().as_mut() {
             panel.last_tick = Instant::now();
         }
     });
+    fine_timer(true);
     unsafe {
         SetTimer(Some(hwnd), TIMER_ANIM, 15, None);
     }
