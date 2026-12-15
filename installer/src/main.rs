@@ -1,0 +1,1688 @@
+//! clipo setup: one tiny native window that installs or uninstalls the app.
+//!
+//! The same binary is both programs. clipo-setup-<version>.exe installs,
+//! copying itself into the install folder as `uninstall.exe`. When it runs
+//! under that name (or with --uninstall) it removes everything instead.
+//!
+//! Per-user, no admin needed: files go to %LOCALAPPDATA%\Programs\clipo,
+//! a Start Menu shortcut is created, and an entry appears in Apps & features
+//! pointing at the uninstaller.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::cell::RefCell;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::*;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::core::{HSTRING, Interface, PCWSTR, w};
+
+const CLIPO_EXE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clipo.exe"));
+const VERSION: &str = env!("CLIPO_VERSION");
+
+const CLASS: PCWSTR = w!("clipo.setup");
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\clipo";
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+// Palette, same as the app's dark theme.
+const SURFACE: u32 = 0x0A0A0A;
+const HOVER: u32 = 0x151515;
+const BORDER: u32 = 0x2A2A2E;
+const RING: u32 = 0x1A1A1C;
+const TEXT: u32 = 0xFAFAFA;
+const MUTED: u32 = 0xA1A1AA;
+const FAINT: u32 = 0x6E6E78;
+const ACCENT: u32 = 0xFFFFFF;
+const ACCENT_HOVER: u32 = 0xE5E5E5;
+const ON_ACCENT: u32 = 0x0A0A0A;
+const DANGER: u32 = 0xFF6B6B;
+
+fn trace(msg: &str) {
+    if let Ok(path) = std::env::var("CLIPO_SETUP_LOG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
+const ID_CLOSE: u32 = 1;
+const ID_PRIMARY: u32 = 10;
+const ID_CANCEL: u32 = 11;
+const ID_DONE: u32 = 12;
+const ID_CHECK1: u32 = 20;
+const ID_CHECK2: u32 = 21;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Install,
+    Uninstall,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Ready,
+    Done,
+}
+
+struct State {
+    mode: Mode,
+    phase: Phase,
+    scale: f32,
+    hover: Option<u32>,
+    pressed: Option<u32>,
+    // Install options (Start with Windows and launch are on by default).
+    cb_windows: bool,
+    cb_launch: bool,
+    // Uninstall options (both off by default).
+    cb_settings: bool,
+    cb_shots: bool,
+    error: Option<String>,
+    hits: Vec<(u32, RECT)>,
+    /// Folder to remove after the uninstaller window closes.
+    cleanup_dir: Option<PathBuf>,
+    dragging: bool,
+    drag_mouse: (i32, i32),
+    drag_win: (i32, i32),
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+thread_local! {
+    static FORCE_TR: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+fn tr() -> bool {
+    if let Some(forced) = FORCE_TR.with(|c| c.get()) {
+        return forced;
+    }
+    unsafe { (GetUserDefaultUILanguage() & 0x3FF) == 0x1F }
+}
+
+/// Pick English or Turkish.
+fn t(en: &str, tr_text: &str) -> String {
+    if tr() { tr_text.to_string() } else { en.to_string() }
+}
+
+fn main() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let args: Vec<String> = std::env::args().collect();
+    // Optional override for screenshots and testing: --lang en | --lang tr.
+    if let Some(lang) = args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1)) {
+        FORCE_TR.with(|c| c.set(Some(lang.eq_ignore_ascii_case("tr"))));
+    }
+    let exe_name = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()))
+        .unwrap_or_default();
+    let mode = if args.iter().any(|a| a == "--uninstall") || exe_name.contains("uninstall") {
+        Mode::Uninstall
+    } else {
+        Mode::Install
+    };
+    let scale = unsafe { GetDpiForSystem() as f32 / 96.0 };
+    let (w, h) = match mode {
+        Mode::Install => ((460.0 * scale).round() as i32, (352.0 * scale).round() as i32),
+        Mode::Uninstall => ((460.0 * scale).round() as i32, (334.0 * scale).round() as i32),
+    };
+
+    unsafe {
+        let sw = GetSystemMetrics(SM_CXSCREEN);
+        let sh = GetSystemMetrics(SM_CYSCREEN);
+        let x = ((sw - w) / 2).max(0);
+        let y = ((sh - h) / 2).max(0);
+        let hinstance = match GetModuleHandleW(None) {
+            Ok(h) => h,
+            Err(_) => return,
+        };
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinstance.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: CLASS,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let title = match mode {
+            Mode::Install => HSTRING::from("clipo setup"),
+            Mode::Uninstall => HSTRING::from("clipo uninstall"),
+        };
+        let hwnd = match CreateWindowExW(
+            WS_EX_APPWINDOW,
+            CLASS,
+            &title,
+            WS_POPUP,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        ) {
+            Ok(h) => h,
+            Err(_) => return,
+        };
+
+        // Dark frame and rounded corners where the OS supports them.
+        let dark: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const _ as *const _,
+            4,
+        );
+        let round = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &round as *const _ as *const _,
+            std::mem::size_of::<windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE>()
+                as u32,
+        );
+
+        STATE.with(|cell| {
+            *cell.borrow_mut() = Some(State {
+                mode,
+                phase: Phase::Ready,
+                scale,
+                hover: None,
+                pressed: None,
+                cb_windows: true,
+                cb_launch: true,
+                cb_settings: false,
+                cb_shots: false,
+                error: None,
+                hits: Vec::new(),
+                cleanup_dir: None,
+                dragging: false,
+                drag_mouse: (0, 0),
+                drag_win: (0, 0),
+            });
+        });
+
+        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        let _ = UpdateWindow(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Paths and system helpers
+// ---------------------------------------------------------------------------
+
+fn local_app_data() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+fn app_data() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+fn install_dir() -> PathBuf {
+    local_app_data().join("Programs").join("clipo")
+}
+
+fn current_install_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .filter(|p| p.join("clipo.exe").exists())
+        .unwrap_or_else(install_dir)
+}
+
+fn start_menu_shortcut() -> PathBuf {
+    app_data()
+        .join(r"Microsoft\Windows\Start Menu\Programs")
+        .join("clipo.lnk")
+}
+
+fn settings_dir() -> PathBuf {
+    app_data().join("clipo")
+}
+
+fn default_screenshots_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("Pictures")
+        .join("clipo")
+}
+
+/// Ask a running clipo to quit through its controller window and wait a bit.
+fn close_running_clipo() {
+    unsafe {
+        let mut found = false;
+        if let Ok(h) = FindWindowW(w!("clipo.controller"), None) {
+            if !h.is_invalid() {
+                found = true;
+                let _ = PostMessageW(Some(h), 0x8001, WPARAM(5), LPARAM(0));
+            }
+        }
+        if found {
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(50));
+                match FindWindowW(w!("clipo.controller"), None) {
+                    Ok(h) if !h.is_invalid() => continue,
+                    _ => break,
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Registry
+// ---------------------------------------------------------------------------
+
+fn wide_z(s: &str) -> Vec<u8> {
+    s.encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(|u| u.to_le_bytes())
+        .collect()
+}
+
+fn reg_set_string(subkey: &str, name: &str, data: &str) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let sub = HSTRING::from(subkey);
+        let res = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &sub,
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut hkey,
+            None,
+        );
+        if res != ERROR_SUCCESS {
+            return;
+        }
+        let name = HSTRING::from(name);
+        let bytes = wide_z(data);
+        let _ = RegSetValueExW(hkey, &name, None, REG_SZ, Some(&bytes));
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+fn reg_set_dword(subkey: &str, name: &str, data: u32) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let sub = HSTRING::from(subkey);
+        let res = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            &sub,
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut hkey,
+            None,
+        );
+        if res != ERROR_SUCCESS {
+            return;
+        }
+        let name = HSTRING::from(name);
+        let bytes = data.to_le_bytes();
+        let _ = RegSetValueExW(hkey, &name, None, REG_DWORD, Some(&bytes));
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+fn reg_delete_tree(subkey: &str) {
+    unsafe {
+        let sub = HSTRING::from(subkey);
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &sub);
+    }
+}
+
+fn reg_delete_value(subkey: &str, name: &str) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let sub = HSTRING::from(subkey);
+        let res = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            &sub,
+            Some(0),
+            KEY_SET_VALUE,
+            &mut hkey,
+        );
+        if res == ERROR_SUCCESS {
+            let name = HSTRING::from(name);
+            let _ = RegDeleteValueW(hkey, &name);
+            let _ = RegCloseKey(hkey);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shortcut
+// ---------------------------------------------------------------------------
+
+fn create_shortcut(lnk: &Path, target: &Path, workdir: &Path) -> bool {
+    unsafe {
+        let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER)
+        else {
+            return false;
+        };
+        let target_s = HSTRING::from(target.to_string_lossy().to_string());
+        if link.SetPath(&target_s).is_err() {
+            return false;
+        }
+        let dir_s = HSTRING::from(workdir.to_string_lossy().to_string());
+        let _ = link.SetWorkingDirectory(&dir_s);
+        let desc = HSTRING::from("clipo");
+        let _ = link.SetDescription(&desc);
+        let icon = HSTRING::from(format!("{},0", target.display()));
+        let _ = link.SetIconLocation(&icon, 0);
+        let Ok(file) = link.cast::<IPersistFile>() else {
+            return false;
+        };
+        if let Some(parent) = lnk.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let lnk_s = HSTRING::from(lnk.to_string_lossy().to_string());
+        file.Save(&lnk_s, true).is_ok()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Install / uninstall actions
+// ---------------------------------------------------------------------------
+
+fn do_install(st: &State) -> Result<(), String> {
+    let dir = install_dir();
+    close_running_clipo();
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        t(
+            &format!("Could not create the install folder: {e}"),
+            &format!("Kurulum klasörü oluşturulamadı: {e}"),
+        )
+    })?;
+    let exe = dir.join("clipo.exe");
+    if std::fs::write(&exe, CLIPO_EXE).is_err() {
+        // A still-running copy can keep the file locked; move it aside first.
+        let old = dir.join("clipo.exe.old");
+        let _ = std::fs::remove_file(&old);
+        if std::fs::rename(&exe, &old).is_ok() {
+            std::fs::write(&exe, CLIPO_EXE).map_err(|e| {
+                t(
+                    &format!("Could not write clipo.exe: {e}"),
+                    &format!("clipo.exe yazılamadı: {e}"),
+                )
+            })?;
+        } else {
+            return Err(t(
+                "Could not write clipo.exe. Close clipo and try again.",
+                "clipo.exe yazılamadı. clipo'yu kapatıp tekrar dene.",
+            ));
+        }
+    }
+    let _ = std::fs::remove_file(dir.join("clipo.exe.old"));
+    let _ = std::fs::remove_file(dir.join("clipo.exe.new"));
+
+    let uninstall = dir.join("uninstall.exe");
+    let current = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::fs::copy(&current, &uninstall).map_err(|e| {
+        t(
+            &format!("Could not write the uninstaller: {e}"),
+            &format!("Kaldırıcı yazılamadı: {e}"),
+        )
+    })?;
+
+    if !create_shortcut(&start_menu_shortcut(), &exe, &dir) {
+        return Err(t(
+            "Could not create the Start Menu shortcut.",
+            "Başlat menüsü kısayolu oluşturulamadı.",
+        ));
+    }
+
+    reg_set_string(UNINSTALL_KEY, "DisplayName", "clipo");
+    reg_set_string(UNINSTALL_KEY, "DisplayVersion", VERSION);
+    reg_set_string(UNINSTALL_KEY, "Publisher", "Alper");
+    reg_set_string(UNINSTALL_KEY, "InstallLocation", &dir.to_string_lossy());
+    reg_set_string(UNINSTALL_KEY, "DisplayIcon", &format!("{},0", exe.display()));
+    reg_set_string(
+        UNINSTALL_KEY,
+        "UninstallString",
+        &format!("\"{}\"", uninstall.display()),
+    );
+    reg_set_dword(UNINSTALL_KEY, "NoModify", 1);
+    reg_set_dword(UNINSTALL_KEY, "NoRepair", 1);
+    reg_set_dword(
+        UNINSTALL_KEY,
+        "EstimatedSize",
+        ((CLIPO_EXE.len() as u64) / 1024).max(1) as u32,
+    );
+
+    if st.cb_windows {
+        reg_set_string(RUN_KEY, "clipo", &format!("\"{}\"", exe.display()));
+    } else {
+        reg_delete_value(RUN_KEY, "clipo");
+    }
+
+    if st.cb_launch {
+        let _ = std::process::Command::new(&exe).spawn();
+    }
+    Ok(())
+}
+
+fn do_uninstall(st: &State) -> Result<(), String> {
+    let dir = current_install_dir();
+    close_running_clipo();
+
+    // Read the screenshot settings before the settings folder may be deleted.
+    let cfg_file = settings_dir().join("settings.json");
+    let cfg_text = std::fs::read_to_string(&cfg_file).unwrap_or_default();
+    let pattern = json_string(&cfg_text, "filename_pattern")
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| "clipo_{date}_{time}".to_string());
+    let save_dir = json_string(&cfg_text, "save_dir").unwrap_or_default();
+    let shots_dir = if save_dir.trim().is_empty() {
+        default_screenshots_dir()
+    } else {
+        PathBuf::from(save_dir.trim())
+    };
+
+    let _ = std::fs::remove_file(start_menu_shortcut());
+    reg_delete_tree(UNINSTALL_KEY);
+    reg_delete_value(RUN_KEY, "clipo");
+
+    if st.cb_shots {
+        delete_screenshots(&shots_dir, &pattern);
+    }
+    if st.cb_settings {
+        let sd = settings_dir();
+        if sd.exists() {
+            let _ = std::fs::remove_dir_all(&sd);
+        }
+    }
+
+    // Remove the app files; the running uninstall.exe goes with its folder.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Delete saved screenshots that match the app's naming pattern.
+fn delete_screenshots(dir: &Path, pattern: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if !matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "bmp"
+        ) {
+            continue;
+        }
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if stem_matches(pattern, stem) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    // Only remove the folder itself when it is clipo's own default folder and
+    // it is now empty.
+    if dir == default_screenshots_dir() {
+        let _ = std::fs::remove_dir(dir);
+    }
+}
+
+/// Match a file stem against the name pattern: `{date}`, `{time}` and
+/// `{datetime}` stand for digits and separators.
+fn stem_matches(pattern: &str, stem: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let s: Vec<char> = stem.chars().collect();
+    matches_at(&p, &s)
+}
+
+fn matches_at(pattern: &[char], stem: &[char]) -> bool {
+    if pattern.is_empty() {
+        return stem.is_empty();
+    }
+    let head: String = pattern.iter().take(10).collect();
+    for (token, shape) in [
+        ("{datetime}", "dddd-dd-dd_dd-dd-dd"),
+        ("{date}", "dddd-dd-dd"),
+        ("{time}", "dd-dd-dd"),
+    ] {
+        if head.starts_with(token) {
+            let need = shape.chars().count();
+            if stem.len() < need {
+                return false;
+            }
+            for (want, got) in shape.chars().zip(stem.iter().take(need)) {
+                let ok = if want == 'd' {
+                    got.is_ascii_digit()
+                } else {
+                    *got == want
+                };
+                if !ok {
+                    return false;
+                }
+            }
+            return matches_at(&pattern[token.chars().count()..], &stem[need..]);
+        }
+    }
+    if stem.first() == pattern.first() {
+        matches_at(&pattern[1..], &stem[1..])
+    } else {
+        false
+    }
+}
+
+/// Pull a plain JSON string value out of settings.json without a JSON parser.
+fn json_string(text: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let i = text.find(&needle)?;
+    let rest = &text[i + needle.len()..];
+    let colon = rest.find(':')?;
+    let rest = rest[colon + 1..].trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => break,
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some('u') => {
+                    for _ in 0..4 {
+                        let _ = chars.next();
+                    }
+                    out.push(' ');
+                }
+                Some(other) => out.push(other),
+                None => break,
+            },
+            other => out.push(other),
+        }
+    }
+    Some(out)
+}
+
+/// Remove the install folder after this process exits, via a hidden cmd.
+fn schedule_dir_cleanup(dir: &Path) {
+    let cmdline = format!(
+        "/C ping -n 2 127.0.0.1 >nul & rmdir /s /q \"{}\"",
+        dir.display()
+    );
+    let _ = std::process::Command::new("cmd.exe")
+        .raw_arg(cmdline)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+}
+
+// ---------------------------------------------------------------------------
+// Drawing helpers
+// ---------------------------------------------------------------------------
+
+fn rgb(color: u32) -> (f32, f32, f32) {
+    (
+        ((color >> 16) & 0xFF) as f32,
+        ((color >> 8) & 0xFF) as f32,
+        (color & 0xFF) as f32,
+    )
+}
+
+fn blend_px(buf: &mut [u8], offset: usize, color: u32, alpha: f32) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let a = alpha.min(1.0);
+    let (r, g, b) = rgb(color);
+    let px = &mut buf[offset..offset + 4];
+    px[0] = (px[0] as f32 + (b - px[0] as f32) * a) as u8;
+    px[1] = (px[1] as f32 + (g - px[1] as f32) * a) as u8;
+    px[2] = (px[2] as f32 + (r - px[2] as f32) * a) as u8;
+}
+
+/// Anti-aliased rounded rectangle, blended into the BGRA buffer.
+fn fill_round(buf: &mut [u8], ww: i32, hh: i32, rect: RECT, radius: f32, color: u32) {
+    if rect.right <= rect.left || rect.bottom <= rect.top {
+        return;
+    }
+    if radius < 0.5 {
+        let l = rect.left.max(0);
+        let t = rect.top.max(0);
+        let r = rect.right.min(ww);
+        let b = rect.bottom.min(hh);
+        for y in t..b {
+            for x in l..r {
+                blend_px(buf, ((y * ww + x) * 4) as usize, color, 1.0);
+            }
+        }
+        return;
+    }
+    let x0 = (rect.left - 1).max(0);
+    let y0 = (rect.top - 1).max(0);
+    let x1 = (rect.right + 1).min(ww);
+    let y1 = (rect.bottom + 1).min(hh);
+    let left = rect.left as f32;
+    let top = rect.top as f32;
+    let right = rect.right as f32;
+    let bottom = rect.bottom as f32;
+    let rad = radius
+        .min((right - left) * 0.5)
+        .min((bottom - top) * 0.5)
+        .max(0.0);
+    if rad < 0.5 {
+        return;
+    }
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let cx = px.clamp(left + rad, right - rad);
+            let cy = py.clamp(top + rad, bottom - rad);
+            let dx = px - cx;
+            let dy = py - cy;
+            let d = (dx * dx + dy * dy).sqrt() - rad;
+            // Inside the flat middle: clamp() returned px/py so d = -rad; that
+            // only means "fully inside" when rad is used as the distance.
+            let cov = if px >= left + rad
+                && px <= right - rad
+                && py >= top + rad
+                && py <= bottom - rad
+            {
+                1.0
+            } else {
+                (0.5 - d).clamp(0.0, 1.0)
+            };
+            if cov > 0.0 {
+                blend_px(buf, ((y * ww + x) * 4) as usize, color, cov);
+            }
+        }
+    }
+}
+
+/// Filled rounded card with a 1px rim.
+fn draw_card(buf: &mut [u8], ww: i32, hh: i32, rect: RECT, radius: f32, fill: u32) {
+    fill_round(buf, ww, hh, rect, radius, RING);
+    let inner = RECT {
+        left: rect.left + 1,
+        top: rect.top + 1,
+        right: rect.right - 1,
+        bottom: rect.bottom - 1,
+    };
+    fill_round(buf, ww, hh, inner, (radius - 1.0).max(0.0), fill);
+}
+
+/// Anti-aliased thick line.
+fn line_aa(
+    buf: &mut [u8],
+    ww: i32,
+    hh: i32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    thickness: f32,
+    color: u32,
+) {
+    let half = thickness * 0.5;
+    let grow = half + 1.0;
+    let l = ((x0.min(x1)) - grow).floor() as i32;
+    let t = ((y0.min(y1)) - grow).floor() as i32;
+    let r = ((x0.max(x1)) + grow).ceil() as i32;
+    let b = ((y0.max(y1)) + grow).ceil() as i32;
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len2 = dx * dx + dy * dy;
+    for y in t.max(0)..b.min(hh) {
+        for x in l.max(0)..r.min(ww) {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let tt = if len2 > 0.0 {
+                (((px - x0) * dx + (py - y0) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let cx = x0 + dx * tt;
+            let cy = y0 + dy * tt;
+            let d = ((px - cx) * (px - cx) + (py - cy) * (py - cy)).sqrt();
+            let cov = (half + 0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                blend_px(buf, ((y * ww + x) * 4) as usize, color, cov);
+            }
+        }
+    }
+}
+
+unsafe fn make_font(px: i32, bold: bool) -> HFONT {
+    unsafe {
+        let mut lf = LOGFONTW::default();
+        lf.lfHeight = -px.max(8);
+        lf.lfWeight = if bold { 600 } else { 400 };
+        lf.lfCharSet = DEFAULT_CHARSET;
+        lf.lfQuality = ANTIALIASED_QUALITY;
+        lf.lfPitchAndFamily = (DEFAULT_PITCH.0 | VARIABLE_PITCH.0) as u8;
+        let name: Vec<u16> = "Segoe UI".encode_utf16().collect();
+        lf.lfFaceName[..name.len()].copy_from_slice(&name);
+        CreateFontIndirectW(&lf)
+    }
+}
+
+fn colorref(color: u32) -> COLORREF {
+    let r = (color >> 16) & 0xFF;
+    let g = (color >> 8) & 0xFF;
+    let b = color & 0xFF;
+    COLORREF(r | (g << 8) | (b << 16))
+}
+
+unsafe fn draw_text(
+    dc: HDC,
+    text: &str,
+    rect: RECT,
+    font: HFONT,
+    color: u32,
+    flags: DRAW_TEXT_FORMAT,
+) {
+    unsafe {
+        if text.is_empty() {
+            return;
+        }
+        let old = SelectObject(dc, font.into());
+        let _ = SetBkMode(dc, TRANSPARENT);
+        let _ = SetTextColor(dc, colorref(color));
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        let mut r = rect;
+        let _ = DrawTextW(dc, &mut wide, &mut r, flags);
+        let _ = SelectObject(dc, old);
+    }
+}
+
+fn px(scale: f32, v: f32) -> i32 {
+    (v * scale).round() as i32
+}
+
+fn rect(scale: f32, x: f32, y: f32, w: f32, h: f32) -> RECT {
+    RECT {
+        left: px(scale, x),
+        top: px(scale, y),
+        right: px(scale, x + w),
+        bottom: px(scale, y + h),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Painting
+// ---------------------------------------------------------------------------
+
+struct Fonts {
+    title: HFONT,
+    sub: HFONT,
+    body: HFONT,
+    small: HFONT,
+    btn: HFONT,
+}
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        unsafe {
+            for f in [self.title, self.sub, self.body, self.small, self.btn] {
+                if !f.is_invalid() {
+                    let _ = DeleteObject(f.into());
+                }
+            }
+        }
+    }
+}
+
+fn paint_window(hwnd: HWND) {
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        let mut rc = RECT::default();
+        if GetClientRect(hwnd, &mut rc).is_ok() {
+            let w = rc.right;
+            let h = rc.bottom;
+            let mem = CreateCompatibleDC(Some(hdc));
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            if let Ok(bmp) = CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+            {
+                if !bits.is_null() {
+                    let old = SelectObject(mem, bmp.into());
+                    let buf = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+                    for p in buf.chunks_exact_mut(4) {
+                        p[0] = 0;
+                        p[1] = 0;
+                        p[2] = 0;
+                        p[3] = 255;
+                    }
+                    STATE.with(|cell| {
+                        if let Some(st) = cell.borrow_mut().as_mut() {
+                            draw(st, mem, buf, w, h);
+                        }
+                    });
+                    let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+                    let _ = SelectObject(mem, old);
+                }
+                let _ = DeleteObject(bmp.into());
+            }
+            let _ = DeleteDC(mem);
+        }
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+fn draw(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32) {
+    let s = st.scale;
+    let fonts = unsafe {
+        Fonts {
+            title: make_font(px(s, 21.0), true),
+            sub: make_font(px(s, 11.5), false),
+            body: make_font(px(s, 12.5), false),
+            small: make_font(px(s, 10.5), false),
+            btn: make_font(px(s, 12.5), true),
+        }
+    };
+    st.hits.clear();
+    let width_dip = 460.0;
+
+    // Title row and close X (all phases share these).
+    unsafe {
+        draw_text(
+            dc,
+            &match (st.mode, st.phase) {
+                (Mode::Install, Phase::Ready) => t("Install clipo", "clipo'yu kur"),
+                (Mode::Install, Phase::Done) => t("clipo is installed", "clipo kuruldu"),
+                (Mode::Uninstall, Phase::Ready) => t("Uninstall clipo", "clipo'yu kaldır"),
+                (Mode::Uninstall, Phase::Done) => t("clipo was uninstalled", "clipo kaldırıldı"),
+            },
+            rect(s, 28.0, 22.0, width_dip - 100.0, 34.0),
+            fonts.title,
+            TEXT,
+            DT_LEFT | DT_TOP | DT_SINGLELINE,
+        );
+    }
+    let x_rect = rect(s, width_dip - 28.0 - 28.0, 22.0, 28.0, 28.0);
+    let x_hot = st.hover == Some(ID_CLOSE);
+    {
+        let inset = px(s, 8.0);
+        let col = if x_hot { TEXT } else { FAINT };
+        line_aa(
+            buf,
+            w,
+            h,
+            (x_rect.left + inset) as f32,
+            (x_rect.top + inset) as f32,
+            (x_rect.right - inset) as f32,
+            (x_rect.bottom - inset) as f32,
+            px(s, 1.7) as f32,
+            col,
+        );
+        line_aa(
+            buf,
+            w,
+            h,
+            (x_rect.right - inset) as f32,
+            (x_rect.top + inset) as f32,
+            (x_rect.left + inset) as f32,
+            (x_rect.bottom - inset) as f32,
+            px(s, 1.7) as f32,
+            col,
+        );
+    }
+    st.hits.push((ID_CLOSE, x_rect));
+
+    match st.phase {
+        Phase::Ready => match st.mode {
+            Mode::Install => draw_install_ready(st, dc, buf, w, h, &fonts),
+            Mode::Uninstall => draw_uninstall_ready(st, dc, buf, w, h, &fonts),
+        },
+        Phase::Done => draw_done(st, dc, buf, w, h, &fonts),
+    }
+}
+
+fn draw_install_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f: &Fonts) {
+    let s = st.scale;
+    let width_dip = 460.0;
+    let sub = t(
+        &format!(
+            "Version {VERSION} · installs for your user account, no admin needed."
+        ),
+        &format!("Sürüm {VERSION} · kullanıcı hesabın için kurulur, yönetici gerekmez."),
+    );
+    unsafe {
+        draw_text(
+            dc,
+            &sub,
+            rect(s, 28.0, 62.0, width_dip - 56.0, 40.0),
+            f.sub,
+            MUTED,
+            DT_LEFT | DT_TOP | DT_WORDBREAK,
+        );
+    }
+
+    // Install location card.
+    let card = rect(s, 28.0, 108.0, width_dip - 56.0, 60.0);
+    draw_card(buf, w, h, card, px(s, 12.0) as f32, SURFACE);
+    unsafe {
+        draw_text(
+            dc,
+            &t("Install location", "Kurulum yeri"),
+            rect(s, 44.0, 118.0, width_dip - 88.0, 16.0),
+            f.small,
+            FAINT,
+            DT_LEFT | DT_TOP | DT_SINGLELINE,
+        );
+        let path = install_dir().to_string_lossy().to_string();
+        draw_text(
+            dc,
+            &path,
+            rect(s, 44.0, 136.0, width_dip - 88.0, 22.0),
+            f.body,
+            TEXT,
+            DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_PATH_ELLIPSIS,
+        );
+    }
+
+    draw_check_row(
+        st,
+        dc,
+        buf,
+        w,
+        h,
+        &f.body,
+        ID_CHECK1,
+        28.0,
+        190.0,
+        st.cb_windows,
+        &t("Start with Windows", "Windows ile başlat"),
+    );
+    draw_check_row(
+        st,
+        dc,
+        buf,
+        w,
+        h,
+        &f.body,
+        ID_CHECK2,
+        28.0,
+        228.0,
+        st.cb_launch,
+        &t("Launch clipo after installing", "Kurduktan sonra clipo'yu aç"),
+    );
+
+    draw_error(st, dc, f, 258.0);
+    let by = 284.0;
+    draw_buttons(
+        st,
+        dc,
+        buf,
+        w,
+        h,
+        f,
+        by,
+        Some((
+            ID_PRIMARY,
+            t("Install", "Kur"),
+            true,
+        )),
+        t("Cancel", "İptal"),
+    );
+}
+
+fn draw_uninstall_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f: &Fonts) {
+    let s = st.scale;
+    let width_dip = 460.0;
+    let sub = t(
+        "This removes clipo for your account, with its Start Menu shortcut and Start with Windows entry.",
+        "Bu, clipo'yu hesabından kaldırır; Başlat menüsü kısayolu ve Windows ile başlat kaydı da silinir.",
+    );
+    unsafe {
+        draw_text(
+            dc,
+            &sub,
+            rect(s, 28.0, 62.0, width_dip - 56.0, 48.0),
+            f.sub,
+            MUTED,
+            DT_LEFT | DT_TOP | DT_WORDBREAK,
+        );
+    }
+    draw_check_row(
+        st,
+        dc,
+        buf,
+        w,
+        h,
+        &f.body,
+        ID_CHECK1,
+        28.0,
+        132.0,
+        st.cb_settings,
+        &t("Delete my settings and history", "Ayarlarımı ve geçmişimi sil"),
+    );
+    draw_check_row(
+        st,
+        dc,
+        buf,
+        w,
+        h,
+        &f.body,
+        ID_CHECK2,
+        28.0,
+        172.0,
+        st.cb_shots,
+        &t("Delete my screenshots", "Ekran görüntülerimi sil"),
+    );
+    unsafe {
+        draw_text(
+            dc,
+            &t(
+                "Removes the images clipo saved in your screenshots folder.",
+                "Ekran görüntüleri klasörüne clipo'nun kaydettiği görselleri siler.",
+            ),
+            rect(s, 58.0, 198.0, width_dip - 90.0, 18.0),
+            f.small,
+            FAINT,
+            DT_LEFT | DT_TOP | DT_SINGLELINE,
+        );
+    }
+
+    draw_error(st, dc, f, 224.0);
+    let by = 264.0;
+    draw_buttons(
+        st,
+        dc,
+        buf,
+        w,
+        h,
+        f,
+        by,
+        Some((
+            ID_PRIMARY,
+            t("Uninstall", "Kaldır"),
+            true,
+        )),
+        t("Cancel", "İptal"),
+    );
+}
+
+fn draw_error(st: &State, dc: HDC, f: &Fonts, y: f32) {
+    if let Some(err) = &st.error {
+        unsafe {
+            draw_text(
+                dc,
+                err,
+                rect(st.scale, 28.0, y, 404.0, 34.0),
+                f.small,
+                DANGER,
+                DT_LEFT | DT_TOP | DT_WORDBREAK,
+            );
+        }
+    }
+}
+
+fn draw_done(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f: &Fonts) {
+    let s = st.scale;
+    let width_dip = 460.0;
+    // Big tick in a white disc.
+    let disc = rect(s, 28.0, 92.0, 44.0, 44.0);
+    fill_round(buf, w, h, disc, (px(s, 22.0)) as f32, ACCENT);
+    let c = (disc.left + disc.right) as f32 / 2.0;
+    let cy = (disc.top + disc.bottom) as f32 / 2.0;
+    line_aa(
+        buf,
+        w,
+        h,
+        c - px(s, 9.0) as f32,
+        cy + px(s, 0.0) as f32,
+        c - px(s, 2.5) as f32,
+        cy + px(s, 6.5) as f32,
+        px(s, 2.6) as f32,
+        ON_ACCENT,
+    );
+    line_aa(
+        buf,
+        w,
+        h,
+        c - px(s, 2.5) as f32,
+        cy + px(s, 6.5) as f32,
+        c + px(s, 10.0) as f32,
+        cy - px(s, 6.0) as f32,
+        px(s, 2.6) as f32,
+        ON_ACCENT,
+    );
+    let msg = match st.mode {
+        Mode::Install => t(
+            &format!("Version {VERSION} is ready. Open clipo from the Start Menu any time."),
+            &format!("Sürüm {VERSION} hazır. clipo'yu her zaman Başlat menüsünden açabilirsin."),
+        ),
+        Mode::Uninstall => t(
+            "The files are gone. You can close this window.",
+            "Dosyalar kaldırıldı. Bu pencereyi kapatabilirsin.",
+        ),
+    };
+    unsafe {
+        draw_text(
+            dc,
+            &msg,
+            rect(s, 86.0, 98.0, width_dip - 120.0, 50.0),
+            f.body,
+            MUTED,
+            DT_LEFT | DT_TOP | DT_WORDBREAK,
+        );
+    }
+    let by = match st.mode {
+        Mode::Install => 284.0,
+        Mode::Uninstall => 264.0,
+    };
+    draw_single_button(
+        st,
+        dc,
+        buf,
+        w,
+        h,
+        f,
+        by,
+        ID_DONE,
+        &t("Close", "Kapat"),
+    );
+}
+
+fn draw_check_row(
+    st: &mut State,
+    dc: HDC,
+    buf: &mut [u8],
+    w: i32,
+    h: i32,
+    font: &HFONT,
+    id: u32,
+    x: f32,
+    y: f32,
+    checked: bool,
+    label: &str,
+) {
+    let s = st.scale;
+    let width_dip = 460.0;
+    let hovered = st.hover == Some(id);
+    let box_rect = rect(s, x, y, 20.0, 20.0);
+    if checked {
+        fill_round(buf, w, h, box_rect, px(s, 6.0) as f32, ACCENT);
+        let l = box_rect.left as f32;
+        let t = box_rect.top as f32;
+        let u = s;
+        line_aa(
+            buf,
+            w,
+            h,
+            l + 5.0 * u,
+            t + 10.3 * u,
+            l + 8.6 * u,
+            t + 13.8 * u,
+            2.1 * u,
+            ON_ACCENT,
+        );
+        line_aa(
+            buf,
+            w,
+            h,
+            l + 8.6 * u,
+            t + 13.8 * u,
+            l + 15.0 * u,
+            t + 6.4 * u,
+            2.1 * u,
+            ON_ACCENT,
+        );
+    } else {
+        let edge = if hovered { MUTED } else { BORDER };
+        fill_round(buf, w, h, box_rect, px(s, 6.0) as f32, edge);
+        let inner = RECT {
+            left: box_rect.left + px(s, 1.4),
+            top: box_rect.top + px(s, 1.4),
+            right: box_rect.right - px(s, 1.4),
+            bottom: box_rect.bottom - px(s, 1.4),
+        };
+        fill_round(buf, w, h, inner, px(s, 4.6) as f32, SURFACE);
+    }
+    unsafe {
+        draw_text(
+            dc,
+            label,
+            rect(s, x + 30.0, y - 2.0, width_dip - x - 58.0, 24.0),
+            *font,
+            TEXT,
+            DT_LEFT | DT_TOP | DT_SINGLELINE,
+        );
+    }
+    let row = rect(s, x - 6.0, y - 4.0, width_dip - x - 12.0, 28.0);
+    st.hits.push((id, row));
+}
+
+fn draw_buttons(
+    st: &mut State,
+    dc: HDC,
+    buf: &mut [u8],
+    w: i32,
+    h: i32,
+    f: &Fonts,
+    y: f32,
+    primary: Option<(u32, String, bool)>,
+    cancel_label: String,
+) {
+    let s = st.scale;
+    let width_dip = 460.0;
+    let bh = 42.0;
+    let cancel_w = 108.0;
+    let cancel_rect = rect(s, width_dip - 28.0 - cancel_w, y, cancel_w, bh);
+    draw_pill_button(st, dc, buf, w, h, &f.btn, cancel_rect, &cancel_label, false, ID_CANCEL);
+    if let Some((id, label, primary_style)) = primary {
+        let pw = 132.0;
+        let p_rect = rect(s, width_dip - 28.0 - cancel_w - 10.0 - pw, y, pw, bh);
+        draw_pill_button(st, dc, buf, w, h, &f.btn, p_rect, &label, primary_style, id);
+    }
+}
+
+fn draw_single_button(
+    st: &mut State,
+    dc: HDC,
+    buf: &mut [u8],
+    w: i32,
+    h: i32,
+    f: &Fonts,
+    y: f32,
+    id: u32,
+    label: &str,
+) {
+    let s = st.scale;
+    let width_dip = 460.0;
+    let r = rect(s, width_dip - 28.0 - 132.0, y, 132.0, 42.0);
+    draw_pill_button(st, dc, buf, w, h, &f.btn, r, label, true, id);
+}
+
+fn draw_pill_button(
+    st: &mut State,
+    dc: HDC,
+    buf: &mut [u8],
+    w: i32,
+    h: i32,
+    font: &HFONT,
+    r: RECT,
+    label: &str,
+    primary: bool,
+    id: u32,
+) {
+    let hovered = st.hover == Some(id);
+    let pressed = st.pressed == Some(id);
+    let radius = (r.bottom - r.top) as f32 / 2.0;
+    if primary {
+        let base = if pressed {
+            0xD4D4D4
+        } else if hovered {
+            ACCENT_HOVER
+        } else {
+            ACCENT
+        };
+        fill_round(buf, w, h, r, radius, base);
+        unsafe {
+            draw_text(
+                dc,
+                label,
+                r,
+                *font,
+                ON_ACCENT,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+    } else {
+        let base = if pressed {
+            0x1F1F1F
+        } else if hovered {
+            HOVER
+        } else {
+            SURFACE
+        };
+        draw_card(buf, w, h, r, radius, base);
+        unsafe {
+            draw_text(
+                dc,
+                label,
+                r,
+                *font,
+                TEXT,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+    }
+    st.hits.push((id, r));
+}
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+
+fn point_from_lparam(lparam: LPARAM) -> (i32, i32) {
+    (
+        (lparam.0 & 0xFFFF) as i16 as i32,
+        ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+    )
+}
+
+fn hit_at(st: &State, x: i32, y: i32) -> Option<u32> {
+    st.hits
+        .iter()
+        .rev()
+        .find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+        .map(|(id, _)| *id)
+}
+
+fn invalidate(hwnd: HWND) {
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+
+fn run_primary(hwnd: HWND) {
+    let result = STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let st = guard.as_mut()?;
+        if st.phase != Phase::Ready {
+            return Some(Ok(()));
+        }
+        let res = match st.mode {
+            Mode::Install => do_install(st),
+            Mode::Uninstall => do_uninstall(st),
+        };
+        match res {
+            Ok(()) => {
+                st.error = None;
+                st.phase = Phase::Done;
+                if st.mode == Mode::Uninstall {
+                    st.cleanup_dir = Some(current_install_dir());
+                }
+                Some(Ok(()))
+            }
+            Err(e) => {
+                st.error = Some(e);
+                Some(Err(()))
+            }
+        }
+    });
+    let _ = result;
+    invalidate(hwnd);
+}
+
+fn click(hwnd: HWND, id: u32) {
+    match id {
+        ID_CLOSE | ID_CANCEL | ID_DONE => {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+        ID_PRIMARY => run_primary(hwnd),
+        ID_CHECK1 => {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    if st.mode == Mode::Install {
+                        st.cb_windows = !st.cb_windows;
+                    } else {
+                        st.cb_settings = !st.cb_settings;
+                    }
+                }
+            });
+            invalidate(hwnd);
+        }
+        ID_CHECK2 => {
+            STATE.with(|cell| {
+                if let Some(st) = cell.borrow_mut().as_mut() {
+                    if st.mode == Mode::Install {
+                        st.cb_launch = !st.cb_launch;
+                    } else {
+                        st.cb_shots = !st.cb_shots;
+                    }
+                }
+            });
+            invalidate(hwnd);
+        }
+        _ => {}
+    }
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_PAINT => {
+                paint_window(hwnd);
+                LRESULT(0)
+            }
+            WM_ERASEBKGND => LRESULT(1),
+            WM_MOUSEMOVE => {
+                let (x, y) = point_from_lparam(lparam);
+                let dragging = STATE.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let Some(st) = guard.as_mut() else { return false };
+                    if st.dragging {
+                        let (sx, sy) = cursor_point();
+                        let nx = st.drag_win.0 + sx - st.drag_mouse.0;
+                        let ny = st.drag_win.1 + sy - st.drag_mouse.1;
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            nx,
+                            ny,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                        return true;
+                    }
+                    let hit = hit_at(st, x, y);
+                    let changed = st.hover != hit;
+                    st.hover = hit;
+                    changed
+                });
+                if dragging {
+                    invalidate(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_SETCURSOR => {
+                let hit_test = (lparam.0 & 0xFFFF) as u16;
+                if hit_test == HTCLIENT as u16 {
+                    let over = STATE.with(|cell| {
+                        cell.borrow()
+                            .as_ref()
+                            .is_some_and(|s| s.hover.is_some())
+                    });
+                    let cur = if over { IDC_HAND } else { IDC_ARROW };
+                    if let Ok(c) = LoadCursorW(None, cur) {
+                        let _ = SetCursor(Some(c));
+                    }
+                    return LRESULT(1);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = point_from_lparam(lparam);
+                let hit = STATE.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let Some(st) = guard.as_mut() else {
+                        return None;
+                    };
+                    let hit = hit_at(st, x, y);
+                    trace(&format!("down {x},{y} hit={hit:?} hits={:?}", st.hits.iter().map(|(i, r)| (*i, r.left, r.top, r.right, r.bottom)).collect::<Vec<_>>()));
+                    if let Some(id) = hit {
+                        st.pressed = Some(id);
+                    } else {
+                        // Drag the borderless window from any empty spot.
+                        let (mx, my) = cursor_point();
+                        let mut wr = RECT::default();
+                        let _ = GetWindowRect(hwnd, &mut wr);
+                        st.dragging = true;
+                        st.drag_mouse = (mx, my);
+                        st.drag_win = (wr.left, wr.top);
+                        let _ = SetCapture(hwnd);
+                    }
+                    hit
+                });
+                if hit.is_some() {
+                    invalidate(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = point_from_lparam(lparam);
+                let id = STATE.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let Some(st) = guard.as_mut() else { return None };
+                    if st.dragging {
+                        st.dragging = false;
+                        let _ = ReleaseCapture();
+                        return None;
+                    }
+                    let pressed = st.pressed.take();
+                    if pressed == hit_at(st, x, y) {
+                        pressed
+                    } else {
+                        None
+                    }
+                });
+                trace(&format!("up {x},{y} id={id:?}"));
+                if let Some(id) = id {
+                    click(hwnd, id);
+                } else {
+                    invalidate(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                if wparam.0 == 0x1B {
+                    let _ = DestroyWindow(hwnd);
+                } else if wparam.0 == 0x0D {
+                    let phase_done = STATE.with(|cell| {
+                        cell.borrow()
+                            .as_ref()
+                            .is_some_and(|s| s.phase == Phase::Done)
+                    });
+                    if phase_done {
+                        let _ = DestroyWindow(hwnd);
+                    } else {
+                        run_primary(hwnd);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                let cleanup = STATE.with(|cell| {
+                    cell.borrow_mut()
+                        .as_mut()
+                        .and_then(|st| st.cleanup_dir.take())
+                });
+                if let Some(dir) = cleanup {
+                    schedule_dir_cleanup(&dir);
+                }
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+fn cursor_point() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_name_matching() {
+        assert!(stem_matches(
+            "clipo_{date}_{time}",
+            "clipo_2026-12-15_18-06-42"
+        ));
+        assert!(stem_matches("Screenshot {date} {time}", "Screenshot 2026-12-15 18-06-42"));
+        assert!(!stem_matches("clipo_{date}_{time}", "holiday"));
+        assert!(!stem_matches("{date}_{time}", "26-12-15_18-06-42"));
+    }
+
+    #[test]
+    fn json_string_values() {
+        let text = r#"{"save_dir": "C:\\Users\\Alper\\Pictures\\clipo", "filename_pattern": "clipo_{date}_{time}"}"#;
+        assert_eq!(
+            json_string(text, "save_dir").as_deref(),
+            Some(r"C:\Users\Alper\Pictures\clipo")
+        );
+        assert_eq!(
+            json_string(text, "filename_pattern").as_deref(),
+            Some("clipo_{date}_{time}")
+        );
+        assert_eq!(json_string(text, "missing"), None);
+    }
+}
+
+// Keep these imports referenced on every feature set.

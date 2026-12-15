@@ -68,6 +68,26 @@ embedded as a resource via `embed-resource`).
 The release binary is about 1.2 MB, idles around 12 MB of RAM, and sits near
 40 MB while the panel is open (it stays at 0% CPU once animations settle).
 
+## Installer
+
+`clipo` has its own tiny installer and uninstaller (about 1.6 MB, no extra runtime).
+
+```
+powershell -File scripts\build-installer.ps1
+```
+
+This builds the app and the installer, and writes `dist\clipo-setup-<version>.exe`.
+
+- Installs the app per user to `%LOCALAPPDATA%\Programs\clipo`, no admin
+  needed, so silent self-update keeps working.
+- Creates a Start Menu shortcut and an entry in Windows Settings -> Apps.
+- Checkboxes in the installer: Start with Windows (on by default) and Launch
+  after installing (on by default).
+- The installer copies itself as `uninstall.exe`; that uninstaller removes the
+  app, shortcut, autostart entry and registry entry. It offers two checkboxes
+  (both off by default) to also delete your settings and history, and your
+  saved screenshots. Unrelated files are never touched.
+
 ## Run
 
 Launch `target\release\clipo.exe`. It lives in the tray and has no main window.

@@ -1,5 +1,7 @@
 # Build output
 /target/
+/installer/target/
+/dist/
 
 # Rust / Cargo local bits
 *.pdb
