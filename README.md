@@ -153,6 +153,20 @@ uv run --with pillow python scripts\gen_icon.py                 # assets/icon.ic
 python scripts\gen_font.py                                      # Outfit subset files
 ```
 
+## Licence
+
+clipo is source-available under the **PolyForm Noncommercial License 1.0.0**
+(see [LICENSE](LICENSE)).
+
+- Anyone may use, change, share and contribute to it for noncommercial
+  purposes.
+- Selling it, or using it for commercial advantage, is not allowed. For a
+  commercial licence, contact the author.
+- Contributions are welcome and are licensed under the same terms; you keep
+  the copyright to your work.
+- Any public distribution or public project that includes clipo or a modified
+  version must credit: **clipo by Alper (https://github.com/alper-dev)**.
+
 ## Third-party assets
 
 All are embedded in the binary.

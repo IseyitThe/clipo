@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Screenshot and screen recording tool for Windows"
 authors = ["Alper"]
-license = "MIT"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
 jpeg-encoder = "0.6"
