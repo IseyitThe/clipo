@@ -38,7 +38,9 @@ function Get-PanelVisible([int]$procId) {
     return $script:seen
 }
 
-$err = "C:\Users\Alper\AppData\Local\Temp\opencode\tray-rect.txt"
+$dir = Join-Path $env:TEMP "clipo-dev"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$err = Join-Path $dir "tray-rect.txt"
 Remove-Item $err -ErrorAction SilentlyContinue
 Get-Process clipo -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 400

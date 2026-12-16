@@ -8,7 +8,7 @@ param(
     [ValidateSet("panel", "settings", "fullscreen", "capture")]
     [string]$Action = "panel",
     [string]$Click = "",
-    [string]$Out = "C:\Users\Alper\AppData\Local\Temp\opencode\clipo-shot.png",
+    [string]$Out = (Join-Path $env:TEMP "clipo-dev\clipo-shot.png"),
     [switch]$KeepOpen
 )
 
@@ -54,7 +54,9 @@ function Click-At([IntPtr]$hwnd, [int]$x, [int]$y) {
 
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root "target\release\clipo.exe"
-$err = "C:\Users\Alper\AppData\Local\Temp\opencode\clipo-err.txt"
+$devDir = Join-Path $env:TEMP "clipo-dev"
+New-Item -ItemType Directory -Force -Path $devDir | Out-Null
+$err = Join-Path $devDir "clipo-err.txt"
 
 Get-Process clipo -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 300

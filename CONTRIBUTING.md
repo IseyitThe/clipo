@@ -33,7 +33,7 @@ The release build has no console. The debug build keeps one so `eprintln!`
 output is visible.
 
 Dev helpers in `scripts\` launch the build, drive real UI and save screenshots
-into `%LOCALAPPDATA%\Temp\opencode`:
+into `%TEMP%\clipo-dev`:
 
 ```powershell
 powershell -File scripts\dev.ps1 -Action panel

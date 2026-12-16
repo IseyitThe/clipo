@@ -51,7 +51,8 @@ function Save-Screen([string]$path) {
     $g.Dispose(); $bmp.Dispose()
 }
 
-$tmp = "C:\Users\Alper\AppData\Local\Temp\opencode"
+$tmp = Join-Path $env:TEMP "clipo-dev"
+New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $root "target\release\clipo.exe"
 $err = "$tmp\overlay-err.txt"

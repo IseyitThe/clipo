@@ -47,7 +47,9 @@ $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-$out = "C:\Users\Alper\AppData\Local\Temp\opencode\flyout.png"
+$dir = Join-Path $env:TEMP "clipo-dev"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$out = Join-Path $dir "flyout.png"
 $bmp.Save($out)
 $g.Dispose(); $bmp.Dispose()
 Write-Host "saved $out (pid $($p.Id) still running)"

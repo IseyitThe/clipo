@@ -92,7 +92,7 @@ powershell -File scripts\build-installer.ps1       # dist\clipo-setup-<version>.
 
 The installer copies itself as `uninstall.exe`. It removes the app, shortcut, autostart entry and registry entry. Two optional checkboxes (off by default) also delete settings/history and screenshots saved by clipo. Unrelated files are never touched.
 
-Dev helper scripts in `scripts\` launch the release build and take screenshots into `%LOCALAPPDATA%\Temp\opencode`: `dev.ps1 -Action panel|settings|fullscreen`, `dev-overlay.ps1`. Generators for fonts (Outfit), icons (Lucide subset), app icon and installer icons are there too; see their header comments.
+Dev helper scripts in `scripts\` launch the release build and take screenshots into `%TEMP%\clipo-dev`: `dev.ps1 -Action panel|settings|fullscreen`, `dev-overlay.ps1`. Generators for fonts (Outfit), icons (Lucide subset), app icon and installer icons are there too; see their header comments.
 
 </details>
 
