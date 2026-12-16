@@ -42,6 +42,10 @@ const CLIPO_EXE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clipo.exe"));
 const UNINSTALL_ICO: &[u8] = include_bytes!("../assets/uninstall.ico");
 const VERSION: &str = env!("CLIPO_VERSION");
 
+/// The app's Outfit typeface, so the installer matches clipo's look.
+const FONT_REGULAR: &[u8] = include_bytes!("../../assets/fonts/outfit-regular.ttf");
+const FONT_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/outfit-semibold.ttf");
+
 const CLASS: PCWSTR = w!("clipo.setup");
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -166,6 +170,7 @@ fn main() {
         };
         // Icon resource 1, embedded from the app's artwork.
         let icon = LoadIconW(Some(hinstance.into()), PCWSTR(1 as *const u16)).unwrap_or_default();
+        register_fonts();
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance.into(),
@@ -434,7 +439,9 @@ fn create_shortcut(lnk: &Path, target: &Path, workdir: &Path) -> bool {
         let _ = link.SetWorkingDirectory(&dir_s);
         let desc = HSTRING::from("clipo");
         let _ = link.SetDescription(&desc);
-        let icon = HSTRING::from(format!("{},0", target.display()));
+        // Icon path and index are separate arguments; putting ",0" in the
+        // path makes Windows fail to find the file and draw a blank icon.
+        let icon = HSTRING::from(target.to_string_lossy().to_string());
         let _ = link.SetIconLocation(&icon, 0);
         let Ok(file) = link.cast::<IPersistFile>() else {
             return false;
@@ -907,15 +914,32 @@ fn line_aa(
     }
 }
 
+/// Register the embedded Outfit weights for GDI, process-wide.
+fn register_fonts() {
+    for font in [FONT_REGULAR, FONT_SEMIBOLD] {
+        let mut count = 0u32;
+        unsafe {
+            let _ = AddFontMemResourceEx(
+                font.as_ptr() as *const core::ffi::c_void,
+                font.len() as u32,
+                None,
+                &mut count,
+            );
+        }
+    }
+}
+
 unsafe fn make_font(px: i32, bold: bool) -> HFONT {
     unsafe {
         let mut lf = LOGFONTW::default();
         lf.lfHeight = -px.max(8);
         lf.lfWeight = if bold { 600 } else { 400 };
         lf.lfCharSet = DEFAULT_CHARSET;
-        lf.lfQuality = ANTIALIASED_QUALITY;
+        // ClearType on an opaque DIB gives the crisp look Windows users
+        // expect; grayscale antialiasing looked soft and uneven.
+        lf.lfQuality = CLEARTYPE_QUALITY;
         lf.lfPitchAndFamily = (DEFAULT_PITCH.0 | VARIABLE_PITCH.0) as u8;
-        let name: Vec<u16> = "Segoe UI".encode_utf16().collect();
+        let name: Vec<u16> = "Outfit".encode_utf16().collect();
         lf.lfFaceName[..name.len()].copy_from_slice(&name);
         CreateFontIndirectW(&lf)
     }
