@@ -1,16 +1,18 @@
-# clipo
+<h1 align="center">clipo</h1>
 
-[![Version](https://img.shields.io/badge/version-0.1.0-black?style=flat-square)](https://github.com/alper-dev/clipo/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat-square)](https://github.com/alper-dev/clipo)
-[![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
-[![Rust](https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square)](https://www.rust-lang.org)
+<p align="center">
+  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.1.0-black?style=flat-square" alt="Version 0.1.0"></a>
+  <a href="https://github.com/alper-dev/clipo"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat-square" alt="Windows 10 and 11"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT licence"></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square" alt="Built with Rust"></a>
+</p>
 
 A fast, tiny screenshot tool for Windows 10 and 11. Press **F10**, pick an area or a window, mark it up, and copy or save it in a moment. Native Win32, Direct2D and GDI, written in Rust: no Electron, no web view, no external runtime.
 
 <p align="center">
   <img src="docs/screenshots/editor.jpg" alt="clipo quick editor" width="880">
   <br>
-  <sub>Backdrop image: <a href="https://pinterest.com/pin/1127940669218508601/">Pinterest pin 1127940669218508601</a> (screenshot backdrop only).</sub>
+  <sub>Backdrop image is from <a href="https://pinterest.com/pin/1127940669218508601/">Pinterest</a>.</sub>
 </p>
 
 ## Highlights
