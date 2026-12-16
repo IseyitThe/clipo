@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
@@ -22,6 +22,7 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile,
 };
@@ -81,6 +82,9 @@ const ID_DONE: u32 = 12;
 const ID_CHECK1: u32 = 20;
 const ID_CHECK2: u32 = 21;
 
+const TIMER_ANIM: usize = 1;
+const MAX_ANIM_ID: usize = 32;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Install,
@@ -112,6 +116,22 @@ struct State {
     dragging: bool,
     drag_mouse: (i32, i32),
     drag_win: (i32, i32),
+    // Animation state, in the window's pixels and 0..=1 progress values.
+    hover_t: [f32; MAX_ANIM_ID],
+    press_t: [f32; MAX_ANIM_ID],
+    check_t: [f32; 2],
+    page_t: f32,
+    done_t: f32,
+    open_t: f32,
+    close_t: f32,
+    closing: bool,
+    timer_on: bool,
+    last_tick: Instant,
+    base_pos: (i32, i32),
+    last_y: i32,
+    /// The frame before the last one drawn, for the page crossfade.
+    last_frame: Vec<u8>,
+    snapshot: Option<Vec<u8>>,
 }
 
 thread_local! {
@@ -160,6 +180,7 @@ fn main() {
     };
 
     unsafe {
+        let _ = timeBeginPeriod(1);
         let sw = GetSystemMetrics(SM_CXSCREEN);
         let sh = GetSystemMetrics(SM_CYSCREEN);
         let x = ((sw - w) / 2).max(0);
@@ -185,7 +206,7 @@ fn main() {
             Mode::Uninstall => HSTRING::from("clipo uninstall"),
         };
         let hwnd = match CreateWindowExW(
-            WS_EX_APPWINDOW,
+            WS_EX_APPWINDOW | WS_EX_LAYERED,
             CLASS,
             &title,
             WS_POPUP,
@@ -251,18 +272,54 @@ fn main() {
                 dragging: false,
                 drag_mouse: (0, 0),
                 drag_win: (0, 0),
+                hover_t: [0.0; MAX_ANIM_ID],
+                press_t: [0.0; MAX_ANIM_ID],
+                check_t: [1.0, 1.0],
+                page_t: 1.0,
+                done_t: 1.0,
+                open_t: 0.0,
+                close_t: 0.0,
+                closing: false,
+                timer_on: false,
+                last_tick: Instant::now(),
+                base_pos: (x, y),
+                last_y: y,
+                last_frame: Vec::new(),
+                snapshot: None,
             });
+        });
+
+        // Start transparent and slightly lower, then fade and slide in.
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
+        let start_y = y + px(scale, 12.0);
+        let _ = SetWindowPos(hwnd, None, x, start_y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        STATE.with(|cell| {
+            if let Some(st) = cell.borrow_mut().as_mut() {
+                st.last_y = start_y;
+            }
+        });
+        // Initial checkbox values reflect the defaults (both on in Install,
+        // both off in Uninstall).
+        STATE.with(|cell| {
+            if let Some(st) = cell.borrow_mut().as_mut() {
+                st.check_t = match st.mode {
+                    Mode::Install => [1.0, 1.0],
+                    Mode::Uninstall => [0.0, 0.0],
+                };
+            }
         });
 
         let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
         let _ = UpdateWindow(hwnd);
         let _ = SetForegroundWindow(hwnd);
+        arm_timer(hwnd);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        let _ = timeEndPeriod(1);
     }
 }
 
@@ -974,6 +1031,216 @@ unsafe fn draw_text(
     }
 }
 
+fn ease_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn ease_out_back(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let c1 = 1.70158_f32;
+    let c3 = c1 + 1.0;
+    1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+}
+
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let ch = |shift: u32| -> u32 {
+        let x = ((a >> shift) & 0xFF) as f32;
+        let y = ((b >> shift) & 0xFF) as f32;
+        (x + (y - x) * t).round().clamp(0.0, 255.0) as u32
+    };
+    (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+fn scale_rect(r: RECT, factor: f32) -> RECT {
+    let cx = (r.left + r.right) as f32 / 2.0;
+    let cy = (r.top + r.bottom) as f32 / 2.0;
+    let hw = (r.right - r.left) as f32 * factor / 2.0;
+    let hh = (r.bottom - r.top) as f32 * factor / 2.0;
+    RECT {
+        left: (cx - hw).round() as i32,
+        top: (cy - hh).round() as i32,
+        right: (cx + hw).round() as i32,
+        bottom: (cy + hh).round() as i32,
+    }
+}
+
+fn arm_timer(hwnd: HWND) {
+    let started = STATE.with(|cell| {
+        if let Some(st) = cell.borrow_mut().as_mut() {
+            if st.timer_on {
+                return false;
+            }
+            st.timer_on = true;
+            st.last_tick = Instant::now();
+            true
+        } else {
+            false
+        }
+    });
+    if started {
+        unsafe {
+            SetTimer(Some(hwnd), TIMER_ANIM, 10, None);
+        }
+    }
+}
+
+fn begin_close(hwnd: HWND) {
+    let started = STATE.with(|cell| {
+        if let Some(st) = cell.borrow_mut().as_mut() {
+            if st.closing {
+                return false;
+            }
+            st.closing = true;
+            st.close_t = 0.0;
+            st.dragging = false;
+            st.hover = None;
+            true
+        } else {
+            false
+        }
+    });
+    if started {
+        arm_timer(hwnd);
+    }
+}
+
+/// Advance every eased value by one timer tick and move/fade the window.
+fn tick(hwnd: HWND) {
+    let mut destroy = false;
+    let mut stop = false;
+    STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(st) = guard.as_mut() else { return };
+        let now = Instant::now();
+        let dt = (now - st.last_tick).as_secs_f32().clamp(0.001, 0.05);
+        st.last_tick = now;
+        // Exponential approach: fast at first, settling smoothly.
+        let k = (dt * 16.0).min(1.0);
+        let mut moving = false;
+        for i in 0..MAX_ANIM_ID {
+            let h_target = if st.hover == Some(i as u32) { 1.0 } else { 0.0 };
+            st.hover_t[i] += (h_target - st.hover_t[i]) * k;
+            if (st.hover_t[i] - h_target).abs() < 0.003 {
+                st.hover_t[i] = h_target;
+            } else {
+                moving = true;
+            }
+            let p_target = if st.pressed == Some(i as u32) { 1.0 } else { 0.0 };
+            st.press_t[i] += (p_target - st.press_t[i]) * (dt * 22.0).min(1.0);
+            if (st.press_t[i] - p_target).abs() < 0.003 {
+                st.press_t[i] = p_target;
+            } else {
+                moving = true;
+            }
+        }
+        let (c1, c2) = check_targets(st);
+        for (idx, target) in [c1, c2].into_iter().enumerate() {
+            st.check_t[idx] += (target - st.check_t[idx]) * (dt * 14.0).min(1.0);
+            if (st.check_t[idx] - target).abs() < 0.003 {
+                st.check_t[idx] = target;
+            } else {
+                moving = true;
+            }
+        }
+        if st.page_t < 1.0 {
+            st.page_t = (st.page_t + dt / 0.24).min(1.0);
+            if st.page_t >= 1.0 {
+                st.snapshot = None;
+            } else {
+                moving = true;
+            }
+        }
+        if st.done_t < 1.0 {
+            st.done_t = (st.done_t + dt / 0.42).min(1.0);
+            if st.done_t < 1.0 {
+                moving = true;
+            }
+        }
+        if st.closing {
+            st.close_t = (st.close_t + dt / 0.13).min(1.0);
+            if st.close_t >= 1.0 {
+                destroy = true;
+            } else {
+                moving = true;
+            }
+        } else if st.open_t < 1.0 {
+            st.open_t = (st.open_t + dt / 0.18).min(1.0);
+            if st.open_t < 1.0 {
+                moving = true;
+            }
+        }
+        if !destroy {
+            let alpha = if st.closing {
+                (1.0 - ease_out(st.close_t)) * 255.0
+            } else {
+                ease_out(st.open_t) * 255.0
+            } as u8;
+            unsafe {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+            }
+            let slide = if st.closing {
+                ease_out(st.close_t) * px(st.scale, 8.0) as f32
+            } else {
+                (1.0 - ease_out(st.open_t)) * px(st.scale, 12.0) as f32
+            };
+            let ny = st.base_pos.1 + slide.round() as i32;
+            if ny != st.last_y {
+                st.last_y = ny;
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        st.base_pos.0,
+                        ny,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        }
+        if destroy || !moving {
+            stop = true;
+        }
+        st.timer_on = !destroy && !stop;
+    });
+    if destroy {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    }
+    if stop {
+        STATE.with(|cell| {
+            if let Some(st) = cell.borrow_mut().as_mut() {
+                st.timer_on = false;
+            }
+        });
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+        }
+        invalidate(hwnd);
+        return;
+    }
+    invalidate(hwnd);
+}
+
+fn check_targets(st: &State) -> (f32, f32) {
+    match st.mode {
+        Mode::Install => (
+            if st.cb_windows { 1.0 } else { 0.0 },
+            if st.cb_launch { 1.0 } else { 0.0 },
+        ),
+        Mode::Uninstall => (
+            if st.cb_settings { 1.0 } else { 0.0 },
+            if st.cb_shots { 1.0 } else { 0.0 },
+        ),
+    }
+}
+
 fn px(scale: f32, v: f32) -> i32 {
     (v * scale).round() as i32
 }
@@ -1047,6 +1314,8 @@ fn paint_window(hwnd: HWND) {
                     STATE.with(|cell| {
                         if let Some(st) = cell.borrow_mut().as_mut() {
                             draw(st, mem, buf, w, h);
+                            st.last_frame.clear();
+                            st.last_frame.extend_from_slice(buf);
                         }
                     });
                     let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
@@ -1091,10 +1360,9 @@ fn draw(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32) {
         );
     }
     let x_rect = rect(s, width_dip - 28.0 - 28.0, 22.0, 28.0, 28.0);
-    let x_hot = st.hover == Some(ID_CLOSE);
     {
         let inset = px(s, 8.0);
-        let col = if x_hot { TEXT } else { FAINT };
+        let col = mix(FAINT, TEXT, st.hover_t[ID_CLOSE as usize]);
         line_aa(
             buf,
             w,
@@ -1126,6 +1394,21 @@ fn draw(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32) {
             Mode::Uninstall => draw_uninstall_ready(st, dc, buf, w, h, &fonts),
         },
         Phase::Done => draw_done(st, dc, buf, w, h, &fonts),
+    }
+
+    // Crossfade from the page being left to the new one.
+    if st.page_t < 1.0 {
+        if let Some(old) = &st.snapshot {
+            if old.len() == buf.len() {
+                let e = ease_out(st.page_t);
+                for i in (0..buf.len()).step_by(4) {
+                    for c in 0..3 {
+                        buf[i + c] =
+                            (old[i + c] as f32 * (1.0 - e) + buf[i + c] as f32 * e) as u8;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1312,33 +1595,36 @@ fn draw_error(st: &State, dc: HDC, f: &Fonts, y: f32) {
 fn draw_done(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f: &Fonts) {
     let s = st.scale;
     let width_dip = 460.0;
-    // Big tick in a white disc.
-    let disc = rect(s, 28.0, 92.0, 44.0, 44.0);
-    fill_round(buf, w, h, disc, (px(s, 22.0)) as f32, ACCENT);
-    let c = (disc.left + disc.right) as f32 / 2.0;
-    let cy = (disc.top + disc.bottom) as f32 / 2.0;
-    line_aa(
-        buf,
-        w,
-        h,
-        c - px(s, 9.0) as f32,
-        cy + px(s, 0.0) as f32,
-        c - px(s, 2.5) as f32,
-        cy + px(s, 6.5) as f32,
-        px(s, 2.6) as f32,
-        ON_ACCENT,
-    );
-    line_aa(
-        buf,
-        w,
-        h,
-        c - px(s, 2.5) as f32,
-        cy + px(s, 6.5) as f32,
-        c + px(s, 10.0) as f32,
-        cy - px(s, 6.0) as f32,
-        px(s, 2.6) as f32,
-        ON_ACCENT,
-    );
+    // Big tick in a white disc, popping in with a small overshoot and the
+    // tick drawing itself.
+    let dt = st.done_t.clamp(0.0, 1.0);
+    let pop = 0.55 + 0.45 * ease_out_back(dt);
+    let base_disc = rect(s, 28.0, 92.0, 44.0, 44.0);
+    let disc = scale_rect(base_disc, pop);
+    fill_round(buf, w, h, disc, ((disc.right - disc.left) as f32) / 2.0, ACCENT);
+    let c = (base_disc.left + base_disc.right) as f32 / 2.0;
+    let cy = (base_disc.top + base_disc.bottom) as f32 / 2.0;
+    let tick = ((dt - 0.22) / 0.45).clamp(0.0, 1.0);
+    if tick > 0.0 {
+        let x1 = c - px(s, 9.0) as f32;
+        let y1 = cy;
+        let x2 = c - px(s, 2.5) as f32;
+        let y2 = cy + px(s, 6.5) as f32;
+        let x3 = c + px(s, 10.0) as f32;
+        let y3 = cy - px(s, 6.0) as f32;
+        let l1 = ((x2 - x1).powi(2) + (y2 - y1).powi(2)).sqrt();
+        let l2 = ((x3 - x2).powi(2) + (y3 - y2).powi(2)).sqrt();
+        let drawn = (l1 + l2) * tick;
+        let thick = px(s, 2.6) as f32 * (0.8 + 0.2 * pop.min(1.05));
+        if drawn <= l1 {
+            let f = if l1 > 0.0 { drawn / l1 } else { 0.0 };
+            line_aa(buf, w, h, x1, y1, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f, thick, ON_ACCENT);
+        } else {
+            line_aa(buf, w, h, x1, y1, x2, y2, thick, ON_ACCENT);
+            let f = if l2 > 0.0 { ((drawn - l1) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            line_aa(buf, w, h, x2, y2, x2 + (x3 - x2) * f, y2 + (y3 - y2) * f, thick, ON_ACCENT);
+        }
+    }
     let msg = match st.mode {
         Mode::Install => t(
             &format!("Version {VERSION} is ready. Open clipo from the Start Menu any time."),
@@ -1350,12 +1636,14 @@ fn draw_done(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f: &Fonts)
         ),
     };
     unsafe {
+        let fade = ease_out(((st.done_t - 0.25) / 0.6).clamp(0.0, 1.0));
+        let rise = (1.0 - ease_out(((st.done_t - 0.2) / 0.65).clamp(0.0, 1.0))) * 6.0;
         draw_text(
             dc,
             &msg,
-            rect(s, 86.0, 98.0, width_dip - 120.0, 50.0),
+            rect(s, 86.0, 98.0 + rise, width_dip - 120.0, 50.0),
             f.body,
-            MUTED,
+            mix(0x000000, MUTED, fade),
             DT_LEFT | DT_TOP | DT_WORDBREAK,
         );
     }
@@ -1386,50 +1674,49 @@ fn draw_check_row(
     id: u32,
     x: f32,
     y: f32,
-    checked: bool,
+    _checked: bool,
     label: &str,
 ) {
     let s = st.scale;
     let width_dip = 460.0;
-    let hovered = st.hover == Some(id);
+    let idx = if id == ID_CHECK1 { 0 } else { 1 };
+    let cv = st.check_t[idx].clamp(0.0, 1.0);
+    let hv = st.hover_t[id as usize];
     let box_rect = rect(s, x, y, 20.0, 20.0);
-    if checked {
-        fill_round(buf, w, h, box_rect, px(s, 6.0) as f32, ACCENT);
+    let edge = mix(mix(BORDER, MUTED, hv), ACCENT, cv);
+    fill_round(buf, w, h, box_rect, px(s, 6.0) as f32, edge);
+    let inner = RECT {
+        left: box_rect.left + px(s, 1.4),
+        top: box_rect.top + px(s, 1.4),
+        right: box_rect.right - px(s, 1.4),
+        bottom: box_rect.bottom - px(s, 1.4),
+    };
+    fill_round(buf, w, h, inner, px(s, 4.6) as f32, mix(SURFACE, ACCENT, cv));
+    if cv > 0.02 {
+        // The tick draws itself in as the box fills.
+        let progress = ((cv - 0.12) / 0.88).clamp(0.0, 1.0);
+        let shrink = 0.78 + 0.22 * cv;
         let l = box_rect.left as f32;
-        let t = box_rect.top as f32;
-        let u = s;
-        line_aa(
-            buf,
-            w,
-            h,
-            l + 5.0 * u,
-            t + 10.3 * u,
-            l + 8.6 * u,
-            t + 13.8 * u,
-            2.1 * u,
-            ON_ACCENT,
-        );
-        line_aa(
-            buf,
-            w,
-            h,
-            l + 8.6 * u,
-            t + 13.8 * u,
-            l + 15.0 * u,
-            t + 6.4 * u,
-            2.1 * u,
-            ON_ACCENT,
-        );
-    } else {
-        let edge = if hovered { MUTED } else { BORDER };
-        fill_round(buf, w, h, box_rect, px(s, 6.0) as f32, edge);
-        let inner = RECT {
-            left: box_rect.left + px(s, 1.4),
-            top: box_rect.top + px(s, 1.4),
-            right: box_rect.right - px(s, 1.4),
-            bottom: box_rect.bottom - px(s, 1.4),
-        };
-        fill_round(buf, w, h, inner, px(s, 4.6) as f32, SURFACE);
+        let tt = box_rect.top as f32;
+        let cx = l + 10.0 * s;
+        let cy = tt + 10.0 * s;
+        let pt = |x: f32, y: f32| (cx + x * s * shrink, cy + y * s * shrink);
+        let (x1, y1) = pt(-5.3, 0.2);
+        let (x2, y2) = pt(-1.7, 3.8);
+        let (x3, y3) = pt(4.7, -3.3);
+        let l1 = ((x2 - x1).powi(2) + (y2 - y1).powi(2)).sqrt();
+        let l2 = ((x3 - x2).powi(2) + (y3 - y2).powi(2)).sqrt();
+        let total = l1 + l2;
+        let drawn = total * progress;
+        let thick = 2.1 * s * shrink;
+        if drawn <= l1 {
+            let f = if l1 > 0.0 { drawn / l1 } else { 0.0 };
+            line_aa(buf, w, h, x1, y1, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f, thick, ON_ACCENT);
+        } else {
+            line_aa(buf, w, h, x1, y1, x2, y2, thick, ON_ACCENT);
+            let f = if l2 > 0.0 { ((drawn - l1) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            line_aa(buf, w, h, x2, y2, x2 + (x3 - x2) * f, y2 + (y3 - y2) * f, thick, ON_ACCENT);
+        }
     }
     unsafe {
         draw_text(
@@ -1498,42 +1785,32 @@ fn draw_pill_button(
     primary: bool,
     id: u32,
 ) {
-    let hovered = st.hover == Some(id);
-    let pressed = st.pressed == Some(id);
-    let radius = (r.bottom - r.top) as f32 / 2.0;
+    let hv = st.hover_t[id as usize].clamp(0.0, 1.0);
+    let pv = st.press_t[id as usize].clamp(0.0, 1.0);
+    let shrink = 1.0 - 0.035 * pv;
+    let rr = scale_rect(r, shrink);
+    let radius = (rr.bottom - rr.top) as f32 / 2.0;
     if primary {
-        let base = if pressed {
-            0xD4D4D4
-        } else if hovered {
-            ACCENT_HOVER
-        } else {
-            ACCENT
-        };
-        fill_round(buf, w, h, r, radius, base);
+        let base = mix(mix(ACCENT, ACCENT_HOVER, hv), 0xD4D4D4, pv);
+        fill_round(buf, w, h, rr, radius, base);
         unsafe {
             draw_text(
                 dc,
                 label,
-                r,
+                rr,
                 *font,
                 ON_ACCENT,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             );
         }
     } else {
-        let base = if pressed {
-            0x1F1F1F
-        } else if hovered {
-            HOVER
-        } else {
-            SURFACE
-        };
-        draw_card(buf, w, h, r, radius, base);
+        let base = mix(mix(SURFACE, HOVER, hv), 0x1F1F1F, pv);
+        draw_card(buf, w, h, rr, radius, base);
         unsafe {
             draw_text(
                 dc,
                 label,
-                r,
+                rr,
                 *font,
                 TEXT,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE,
@@ -1582,7 +1859,14 @@ fn run_primary(hwnd: HWND) {
         match res {
             Ok(()) => {
                 st.error = None;
+                st.snapshot = if st.last_frame.is_empty() {
+                    None
+                } else {
+                    Some(st.last_frame.clone())
+                };
                 st.phase = Phase::Done;
+                st.page_t = 0.0;
+                st.done_t = 0.0;
                 if st.mode == Mode::Uninstall {
                     st.cleanup_dir = Some(current_install_dir());
                 }
@@ -1595,16 +1879,13 @@ fn run_primary(hwnd: HWND) {
         }
     });
     let _ = result;
+    arm_timer(hwnd);
     invalidate(hwnd);
 }
 
 fn click(hwnd: HWND, id: u32) {
     match id {
-        ID_CLOSE | ID_CANCEL | ID_DONE => {
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
-        }
+        ID_CLOSE | ID_CANCEL | ID_DONE => begin_close(hwnd),
         ID_PRIMARY => run_primary(hwnd),
         ID_CHECK1 => {
             STATE.with(|cell| {
@@ -1616,6 +1897,7 @@ fn click(hwnd: HWND, id: u32) {
                     }
                 }
             });
+            arm_timer(hwnd);
             invalidate(hwnd);
         }
         ID_CHECK2 => {
@@ -1628,6 +1910,7 @@ fn click(hwnd: HWND, id: u32) {
                     }
                 }
             });
+            arm_timer(hwnd);
             invalidate(hwnd);
         }
         _ => {}
@@ -1642,6 +1925,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            WM_TIMER => {
+                if wparam.0 == TIMER_ANIM {
+                    tick(hwnd);
+                }
+                LRESULT(0)
+            }
             WM_MOUSEMOVE => {
                 let (x, y) = point_from_lparam(lparam);
                 let dragging = STATE.with(|cell| {
@@ -1660,6 +1949,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             0,
                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                         );
+                        st.base_pos = (nx, ny);
+                        st.last_y = ny;
                         return true;
                     }
                     let hit = hit_at(st, x, y);
@@ -1668,6 +1959,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     changed
                 });
                 if dragging {
+                    arm_timer(hwnd);
                     invalidate(hwnd);
                 }
                 LRESULT(0)
@@ -1695,8 +1987,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     let Some(st) = guard.as_mut() else {
                         return None;
                     };
+                    if st.closing {
+                        return None;
+                    }
                     let hit = hit_at(st, x, y);
-                    trace(&format!("down {x},{y} hit={hit:?} hits={:?}", st.hits.iter().map(|(i, r)| (*i, r.left, r.top, r.right, r.bottom)).collect::<Vec<_>>()));
+                    trace(&format!("down {x},{y} hit={hit:?}"));
                     if let Some(id) = hit {
                         st.pressed = Some(id);
                     } else {
@@ -1712,6 +2007,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     hit
                 });
                 if hit.is_some() {
+                    arm_timer(hwnd);
                     invalidate(hwnd);
                 }
                 LRESULT(0)
@@ -1734,6 +2030,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     }
                 });
                 trace(&format!("up {x},{y} id={id:?}"));
+                arm_timer(hwnd);
                 if let Some(id) = id {
                     click(hwnd, id);
                 } else {
@@ -1743,7 +2040,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             WM_KEYDOWN => {
                 if wparam.0 == 0x1B {
-                    let _ = DestroyWindow(hwnd);
+                    begin_close(hwnd);
                 } else if wparam.0 == 0x0D {
                     let phase_done = STATE.with(|cell| {
                         cell.borrow()
@@ -1751,7 +2048,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             .is_some_and(|s| s.phase == Phase::Done)
                     });
                     if phase_done {
-                        let _ = DestroyWindow(hwnd);
+                        begin_close(hwnd);
                     } else {
                         run_primary(hwnd);
                     }
@@ -1759,6 +2056,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_DESTROY => {
+                let _ = ReleaseCapture();
                 let cleanup = STATE.with(|cell| {
                     cell.borrow_mut()
                         .as_mut()
