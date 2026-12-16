@@ -1417,9 +1417,9 @@ fn draw_install_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f
     let width_dip = 460.0;
     let sub = t(
         &format!(
-            "Version {VERSION} · installs for your user account, no admin needed."
+            "Version {VERSION}"
         ),
-        &format!("Sürüm {VERSION} · kullanıcı hesabın için kurulur, yönetici gerekmez."),
+        &format!("Sürüm {VERSION}"),
     );
     unsafe {
         draw_text(
@@ -1504,8 +1504,8 @@ fn draw_uninstall_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32,
     let s = st.scale;
     let width_dip = 460.0;
     let sub = t(
-        "This removes clipo for your account, with its Start Menu shortcut and Start with Windows entry.",
-        "Bu, clipo'yu hesabından kaldırır; Başlat menüsü kısayolu ve Windows ile başlat kaydı da silinir.",
+        "Removes clipo and its shortcuts.",
+        "clipo'yu ve kısayollarını kaldırır.",
     );
     unsafe {
         draw_text(
@@ -1547,8 +1547,8 @@ fn draw_uninstall_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32,
         draw_text(
             dc,
             &t(
-                "Removes the images clipo saved in your screenshots folder.",
-                "Ekran görüntüleri klasörüne clipo'nun kaydettiği görselleri siler.",
+                "Only images clipo saved in your screenshots folder.",
+                "Yalnızca clipo'nun ekran görüntüleri klasörüne kaydettiği görseller.",
             ),
             rect(s, 58.0, 198.0, width_dip - 90.0, 18.0),
             f.small,
@@ -1626,12 +1626,12 @@ fn draw_done(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f: &Fonts)
     }
     let msg = match st.mode {
         Mode::Install => t(
-            &format!("Version {VERSION} is ready. Open clipo from the Start Menu any time."),
-            &format!("Sürüm {VERSION} hazır. clipo'yu her zaman Başlat menüsünden açabilirsin."),
+            "You can open clipo from the Start Menu.",
+            "clipo'yu Başlat menüsünden açabilirsin.",
         ),
         Mode::Uninstall => t(
-            "The files are gone. You can close this window.",
-            "Dosyalar kaldırıldı. Bu pencereyi kapatabilirsin.",
+            "You can close this window.",
+            "Bu pencereyi kapatabilirsin.",
         ),
     };
     unsafe {
