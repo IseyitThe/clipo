@@ -1721,10 +1721,10 @@ fn draw_check_row(
         draw_text(
             dc,
             label,
-            rect(s, x + 30.0, y - 2.0, width_dip - x - 58.0, 24.0),
+            rect(s, x + 30.0, y, width_dip - x - 58.0, 20.0),
             *font,
             TEXT,
-            DT_LEFT | DT_TOP | DT_SINGLELINE,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
         );
     }
     let row = rect(s, x - 6.0, y - 4.0, width_dip - x - 12.0, 28.0);
