@@ -1432,14 +1432,13 @@ fn draw_install_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f
         );
     }
 
-    // Install location card.
-    let card = rect(s, 28.0, 108.0, width_dip - 56.0, 60.0);
-    draw_card(buf, w, h, card, px(s, 12.0) as f32, SURFACE);
+    // Install location as plain static text: no field, no border, nothing
+    // that looks editable.
     unsafe {
         draw_text(
             dc,
-            &t("Install location", "Kurulum yeri"),
-            rect(s, 44.0, 118.0, width_dip - 88.0, 16.0),
+            &t("Installs to", "Kurulacak yer"),
+            rect(s, 28.0, 106.0, width_dip - 56.0, 16.0),
             f.small,
             FAINT,
             DT_LEFT | DT_TOP | DT_SINGLELINE,
@@ -1448,7 +1447,7 @@ fn draw_install_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f
         draw_text(
             dc,
             &path,
-            rect(s, 44.0, 136.0, width_dip - 88.0, 22.0),
+            rect(s, 28.0, 124.0, width_dip - 56.0, 22.0),
             f.body,
             TEXT,
             DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_PATH_ELLIPSIS,
