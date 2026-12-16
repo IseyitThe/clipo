@@ -1,7 +1,7 @@
 <h1 align="center">clipo</h1>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.1.0-black?style=flat-square" alt="Version 0.1.0"></a>
+  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.1.1-black?style=flat-square" alt="Version 0.1.1"></a>
   <a href="https://github.com/alper-dev/clipo"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat-square" alt="Windows 10 and 11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT licence"></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square" alt="Built with Rust"></a>
@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.1.0-111111?style=for-the-badge" alt="Download for Windows"></a>
+  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.1.1-111111?style=for-the-badge" alt="Download for Windows"></a>
 </p>
 
 <p align="center">
@@ -80,7 +80,7 @@ Other settings: language (EN/TR), theme (System/Dark/Light), Start with Windows,
 <details>
 <summary><b>Download, build and installer</b></summary>
 
-Download `clipo-setup-0.1.0.exe` from [Releases](https://github.com/alper-dev/clipo/releases). It installs per user to `%LOCALAPPDATA%\Programs\clipo`, creates a Start Menu shortcut and an Apps & Features entry. Start with Windows and launch-after-install are on by default. No admin prompt.
+Download `clipo-setup-0.1.1.exe` from [Releases](https://github.com/alper-dev/clipo/releases). It installs per user to `%LOCALAPPDATA%\Programs\clipo`, creates a Start Menu shortcut and an Apps & Features entry. Start with Windows and launch-after-install are on by default. No admin prompt.
 
 Build from source (Rust edition 2024, MSVC build tools, Windows SDK with `rc.exe`, PowerShell):
 

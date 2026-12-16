@@ -12,6 +12,21 @@ and this project follows [Semantic Versioning](https://semver.org).
 - Screen recording for v0.2.0. Until it ships, the Record card and `F9` record
   hotkey show a short notice.
 
+## [0.1.1] - 2026-12-17
+
+Maintenance release.
+
+### Changed
+
+- Updated dependencies: `jpeg-encoder` 0.6 to 0.7.1 and `embed-resource` 2
+  to 3.0.12 (build scripts updated for the new API).
+- Removed the unused WebP and BMP values from the image format setting; only
+  PNG and JPEG exist in the app, so nothing changes for users.
+- Added a unit test for PNG and JPEG output signatures.
+- Developer and repository work: GitHub issue forms, pull request template,
+  security policy with private vulnerability reporting, labels, Windows CI
+  workflow, and portable temp paths in the dev scripts.
+
 ## [0.1.0] - 2026-12-16
 
 First public release: fast area and full-screen screenshots with a quick editor.
