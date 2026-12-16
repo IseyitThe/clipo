@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to clipo are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project follows [Semantic Versioning](https://semver.org).
+
+## [Unreleased]
+
+### Planned
+
+- Screen recording for v0.2.0. Until it ships, the Record card and `F9` record
+  hotkey show a short notice.
+
+## [0.1.0] - 2026-12-16
+
+First public release: fast area and full-screen screenshots with a quick editor.
+
+### Added
+
+- **Area selector (`F10`).** Frozen, dimmed desktop with clear drag selection,
+  window capture by click, whole-monitor capture by right click, direct full
+  screen capture (`Ctrl+F10`), `Esc` to cancel, a live size pill and an icon
+  hint bar that hides once a drag starts.
+- **Quick editor.** Pen, arrow, rectangle, text and blur tools (`1`–`5`), five
+  colours, right-click undo, `Enter` / tick to save, `Esc` to cancel. Rounded
+  pill toolbar placed outside the crop (horizontal above or below, vertical on
+  the sides); editing is skipped if no side fits. Move the crop with `Space` +
+  drag and resize from eight handles while annotations stay pinned to the
+  screen content.
+- **Blur styles.** Pixelate, smooth Blur and Frosted, chosen in
+  Settings → Capture.
+- **Output.** Copy to clipboard and/or save to `Pictures\clipo`, PNG or JPEG
+  with quality slider, filename presets, local-time file names and an optional
+  auto-delete for old clipo screenshots (1–365 days).
+- **Panel.** Native Direct2D tray flyout with recent history thumbnails,
+  click to open, reveal in Explorer, settings page, Outfit typeface, Lucide
+  icons, rounded corners, theme-aware palettes and small animations. Settings
+  cover language, theme, history limit, Start with Windows, cursor, output,
+  blur style, shutter sound with volume, notifications, hotkeys, update check
+  and reset actions with confirmations.
+- **Feedback.** Embedded shutter sound with adjustable volume (default 25%),
+  and custom translucent success / error / info toasts reporting capture
+  results.
+- **First-run guide and hints.** Welcome guide with key chips, quick editor
+  controls hint, and hover labels on editor tools.
+- **Languages.** English and Turkish UI, embedded at build time.
+- **Tray integration.** Left click opens the panel; right-click menu for
+  capture, open panel, settings and quit.
+- **Silent auto-update.** Background check of GitHub Releases with in-place
+  exe swap and restart; manual **Check for updates** with last-check status in
+  Settings → About.
+- **Installer and uninstaller.** Small native per-user setup with Start Menu
+  shortcut, Apps & Features entry, Start with Windows and launch options,
+  custom artwork icons and animated UI. Uninstaller can optionally remove
+  settings/history and saved screenshots.
+- **Windows support.** Windows 10 version 1803 or later (tested on 2004) and
+  Windows 11, per-monitor DPI aware, multi-monitor stitching.
+- **Project.** MIT licence, custom About/Star links, README, contributor and
+  third-party asset credits.
