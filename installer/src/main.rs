@@ -1625,10 +1625,16 @@ fn draw_done(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f: &Fonts)
         }
     }
     let msg = match st.mode {
-        Mode::Install => t(
-            "You can open clipo from the Start Menu.",
-            "clipo'yu Başlat menüsünden açabilirsin.",
-        ),
+        Mode::Install => {
+            if st.cb_launch {
+                t("clipo is starting now.", "clipo şimdi açılıyor.")
+            } else {
+                t(
+                    "You can open clipo from the Start Menu.",
+                    "clipo'yu Başlat menüsünden açabilirsin.",
+                )
+            }
+        }
         Mode::Uninstall => t(
             "You can close this window.",
             "Bu pencereyi kapatabilirsin.",

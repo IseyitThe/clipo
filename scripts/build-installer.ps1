@@ -1,6 +1,7 @@
 # Builds clipo and packages the custom setup/uninstaller exe into dist\.
 #   .\scripts\build-installer.ps1
 param([string]$Dist = "")
+$ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Dist) { $Dist = Join-Path $root "dist" }
