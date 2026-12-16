@@ -48,9 +48,7 @@ pub fn jpeg_bytes(frame: &Frame, quality: u8) -> Vec<u8> {
     out
 }
 
-/// Encode and write in one step, in the format the user picked. WebP and BMP
-/// are in the settings model but have no encoder yet, so they fall back to PNG
-/// rather than writing something the extension lies about.
+/// Encode and write in one step, in the format the user picked.
 pub fn save(
     frame: &Frame,
     path: &Path,
@@ -61,8 +59,8 @@ pub fn save(
         std::fs::create_dir_all(parent)?;
     }
     let bytes = match format {
+        ImageFormat::Png => png_bytes(frame),
         ImageFormat::Jpeg => jpeg_bytes(frame, quality),
-        _ => png_bytes(frame),
     };
     std::fs::write(path, bytes)
 }
@@ -72,4 +70,28 @@ pub fn save_png(frame: &Frame, path: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, png_bytes(frame))
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn red_frame() -> Frame {
+        Frame {
+            width: 8,
+            height: 8,
+            bgra: [0u8, 0, 255, 255].repeat(64),
+        }
+    }
+
+    #[test]
+    fn outputs_png_and_jpeg_with_their_signatures() {
+        let frame = red_frame();
+        let png = png_bytes(&frame);
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let jpeg = jpeg_bytes(&frame, 90);
+        assert_eq!(&jpeg[..3], &[0xFF, 0xD8, 0xFF]);
+        assert_eq!(&jpeg[jpeg.len() - 2..], &[0xFF, 0xD9]);
+    }
 }

@@ -24,8 +24,6 @@ pub enum ThemeMode {
 pub enum ImageFormat {
     Png,
     Jpeg,
-    Webp,
-    Bmp,
 }
 
 impl ImageFormat {
@@ -33,8 +31,6 @@ impl ImageFormat {
         match self {
             Self::Png => "png",
             Self::Jpeg => "jpg",
-            Self::Webp => "webp",
-            Self::Bmp => "bmp",
         }
     }
 }

@@ -33,4 +33,4 @@ panic = "abort"
 strip = true
 
 [build-dependencies]
-embed-resource = "2"
+embed-resource = "3"

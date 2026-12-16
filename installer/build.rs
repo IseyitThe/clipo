@@ -28,5 +28,5 @@ fn main() {
     println!("cargo:rerun-if-changed=clipo.rc");
     println!("cargo:rerun-if-changed=assets/installer.ico");
     println!("cargo:rerun-if-changed=assets/uninstall.ico");
-    embed_resource::compile("clipo.rc", embed_resource::NONE);
+    let _ = embed_resource::compile("clipo.rc", embed_resource::NONE);
 }
