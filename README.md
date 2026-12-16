@@ -9,6 +9,8 @@ A fast, tiny screenshot tool for Windows 10 and 11. Press **F10**, pick an area 
 
 <p align="center">
   <img src="docs/screenshots/editor.jpg" alt="clipo quick editor" width="880">
+  <br>
+  <sub>Backdrop image: <a href="https://pinterest.com/pin/1127940669218508601/">Pinterest pin 1127940669218508601</a> (screenshot backdrop only).</sub>
 </p>
 
 ## Highlights
