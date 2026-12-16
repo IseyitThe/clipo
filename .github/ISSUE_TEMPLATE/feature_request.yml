@@ -1,0 +1,36 @@
+name: Feature request
+description: Suggest an improvement or a new feature for clipo.
+title: "[Feature]: "
+labels:
+  - enhancement
+  - triage
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the annoying or missing part of your workflow.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What do you have in mind?
+      description: A rough behaviour or UI idea is fine.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: Anything you tried, or another way this could work.
+  - type: checkboxes
+    id: fit
+    attributes:
+      label: clipo's scope
+      description: clipo stays native, small and fast. Large additions may still be considered, just explain the need.
+      options:
+        - label: This can work without a web view, Electron or extra runtime.
+          required: false
+        - label: I searched existing issues and this is not a duplicate.
+          required: true

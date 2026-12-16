@@ -149,5 +149,5 @@ Embedded third-party assets:
 </details>
 
 <p align="center">
-  <a href="CONTRIBUTING.md">Contributing</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="LICENSE">MIT Licence</a>
+  <a href="CONTRIBUTING.md">Contributing</a> · <a href="SECURITY.md">Security</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="LICENSE">MIT Licence</a>
 </p>

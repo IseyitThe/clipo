@@ -1,0 +1,36 @@
+name: Translation
+description: Fix a wording or add translations for a language.
+title: "[Translation]: "
+labels:
+  - translations
+body:
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language
+      options:
+        - English
+        - Turkish
+        - New language
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What should change?
+      description: Paste the current text, the better text, and where it appears (panel, settings, installer, toast, editor).
+    validations:
+      required: true
+  - type: input
+    id: native
+    attributes:
+      label: If you are a native speaker, would you help check future strings?
+      placeholder: "Yes / no"
+  - type: checkboxes
+    id: keys
+    attributes:
+      label: For new language pull requests
+      options:
+        - label: I added or checked both `locales/en.json` and the new locale file with matching keys.
+          required: false

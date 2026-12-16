@@ -1,0 +1,88 @@
+name: Bug report
+description: Something in clipo is not working right.
+title: "[Bug]: "
+labels:
+  - bug
+  - triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please do not report security issues here; use
+        [private vulnerability reporting](https://github.com/alper-dev/clipo/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: A short description of the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Press F10
+        2. Drag over ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where in clipo?
+      options:
+        - Screenshot selector / overlay
+        - Quick editor
+        - Panel or Settings
+        - Tray icon or hotkeys
+        - Output / clipboard / saving
+        - Installer or uninstaller
+        - Auto-update
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows version
+      options:
+        - Windows 11
+        - Windows 10 22H2
+        - Windows 10 2004
+        - Windows 10 1803-1909
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: clipo version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: scaling
+    attributes:
+      label: Display scaling and monitors
+      description: For example 125%, one monitor, or two monitors at 100% and 100%.
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or more details
+      description: Drag an image here if it helps. You can also paste relevant lines from `%TEMP%\clipo-trace.log`.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before posting
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: This is not a security vulnerability.
+          required: true

@@ -120,6 +120,10 @@ Open an issue with:
 For bugs in the capture or editor flow, `%TEMP%\clipo-trace.log` often has the
 last steps clipo took.
 
+For security problems, do not open a public issue. Use
+[private vulnerability reporting](https://github.com/alper-dev/clipo/security/advisories/new);
+see [SECURITY.md](SECURITY.md).
+
 ## Pull requests
 
 1. Open an issue or comment first for larger changes, so the approach can be
