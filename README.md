@@ -170,6 +170,7 @@ Generators (only needed when changing fonts, icons or the app icon):
 ```
 uv run --with "fonttools==4.47.2" python scripts\gen_icons.py   # icon subset + src/icons.rs
 uv run --with pillow python scripts\gen_icon.py                 # assets/icon.ico
+uv run --with pillow python scripts\gen_setup_icons.py          # installer\assets\*.ico
 python scripts\gen_font.py                                      # Outfit subset files
 ```
 

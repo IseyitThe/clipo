@@ -23,4 +23,10 @@ fn main() {
     }
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("clipo.exe");
     fs::copy(&exe, &out).expect("copy clipo.exe into OUT_DIR");
+
+    // Window/taskbar icon for the setup and uninstaller exe.
+    println!("cargo:rerun-if-changed=clipo.rc");
+    println!("cargo:rerun-if-changed=assets/installer.ico");
+    println!("cargo:rerun-if-changed=assets/uninstall.ico");
+    embed_resource::compile("clipo.rc", embed_resource::NONE);
 }

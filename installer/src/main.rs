@@ -25,7 +25,9 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::LibraryLoader::{
+    BeginUpdateResourceW, EndUpdateResourceW, GetModuleHandleW, UpdateResourceW,
+};
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
@@ -36,6 +38,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 const CLIPO_EXE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clipo.exe"));
+/// The uninstaller icon that gets written into the copied uninstall.exe.
+const UNINSTALL_ICO: &[u8] = include_bytes!("../assets/uninstall.ico");
 const VERSION: &str = env!("CLIPO_VERSION");
 
 const CLASS: PCWSTR = w!("clipo.setup");
@@ -160,9 +164,12 @@ fn main() {
             Ok(h) => h,
             Err(_) => return,
         };
+        // Icon resource 1, embedded from the app's artwork.
+        let icon = LoadIconW(Some(hinstance.into()), PCWSTR(1 as *const u16)).unwrap_or_default();
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: hinstance.into(),
+            hIcon: icon,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: CLASS,
             ..Default::default()
@@ -189,6 +196,21 @@ fn main() {
             Ok(h) => h,
             Err(_) => return,
         };
+
+        if !icon.is_invalid() {
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(icon.0 as isize)),
+            );
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(icon.0 as isize)),
+            );
+        }
 
         // Dark frame and rounded corners where the OS supports them.
         let dark: i32 = 1;
@@ -468,6 +490,10 @@ fn do_install(st: &State) -> Result<(), String> {
             &format!("Kaldırıcı yazılamadı: {e}"),
         )
     })?;
+    // Give the copied uninstaller its own bin icon.
+    if !replace_icon_resource(&uninstall) {
+        trace("could not patch the uninstaller icon");
+    }
 
     if !create_shortcut(&start_menu_shortcut(), &exe, &dir) {
         return Err(t(
@@ -653,6 +679,84 @@ fn json_string(text: &str, key: &str) -> Option<String> {
         }
     }
     Some(out)
+}
+
+/// Rewrite icon group 1 in an exe with the uninstaller artwork.
+fn replace_icon_resource(path: &Path) -> bool {
+    const RT_ICON_TYPE: u32 = 3;
+    const RT_GROUP_ICON_TYPE: u32 = 14;
+    let data = UNINSTALL_ICO;
+    let le16 = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]);
+    let le32 = |i: usize| u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+    if data.len() < 6 || le16(0) != 0 || le16(2) != 1 {
+        return false;
+    }
+    let count = le16(4) as usize;
+    if count == 0 || data.len() < 6 + count * 16 {
+        return false;
+    }
+    let base = 100u16;
+    let mut icons: Vec<(u16, &[u8])> = Vec::with_capacity(count);
+    let mut group = Vec::with_capacity(6 + count * 14);
+    group.extend_from_slice(&data[..6]);
+    for i in 0..count {
+        let e = 6 + i * 16;
+        let size = le32(e + 8);
+        let offset = le32(e + 12) as usize;
+        if offset + size as usize > data.len() || size == 0 {
+            return false;
+        }
+        let id = base + i as u16;
+        let w = data[e];
+        let h = data[e + 1];
+        let colors = data[e + 2];
+        let reserved = data[e + 3];
+        let planes = &data[e + 4..e + 6];
+        let bits = &data[e + 6..e + 8];
+        // A group entry is 14 bytes: the 8 common ones, then size and id.
+        group.extend_from_slice(&[w, h, colors, reserved]);
+        group.extend_from_slice(planes);
+        group.extend_from_slice(bits);
+        group.extend_from_slice(&size.to_le_bytes());
+        group.extend_from_slice(&id.to_le_bytes());
+        icons.push((id, &data[offset..offset + size as usize]));
+    }
+    unsafe {
+        let wide = HSTRING::from(path.to_string_lossy().to_string());
+        let Ok(update) = BeginUpdateResourceW(&wide, false) else {
+            return false;
+        };
+        let string_type = |id: u32| PCWSTR(id as usize as *const u16);
+        for (id, bytes) in &icons {
+            if UpdateResourceW(
+                update,
+                string_type(RT_ICON_TYPE),
+                string_type(*id as u32),
+                0x0409,
+                Some(bytes.as_ptr() as *const core::ffi::c_void),
+                bytes.len() as u32,
+            )
+            .is_err()
+            {
+                let _ = EndUpdateResourceW(update, true);
+                return false;
+            }
+        }
+        if UpdateResourceW(
+            update,
+            string_type(RT_GROUP_ICON_TYPE),
+            string_type(1),
+            0x0409,
+            Some(group.as_ptr() as *const core::ffi::c_void),
+            group.len() as u32,
+        )
+        .is_err()
+        {
+            let _ = EndUpdateResourceW(update, true);
+            return false;
+        }
+        EndUpdateResourceW(update, false).is_ok()
+    }
 }
 
 /// Remove the install folder after this process exits, via a hidden cmd.
