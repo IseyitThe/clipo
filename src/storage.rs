@@ -146,7 +146,7 @@ impl Settings {
     }
 
     /// Build a file name from the pattern, e.g. `clipo_2026-12-13_14-05-33.png`.
-    pub fn file_name(&self, when: chrono_like::Stamp) -> String {
+    fn file_stem(&self, when: chrono_like::Stamp) -> String {
         let mut name = self.filename_pattern.clone();
         name = name.replace("{date}", &when.date);
         name = name.replace("{time}", &when.time);
@@ -154,7 +154,16 @@ impl Settings {
         if name.trim().is_empty() {
             name = "clipo".into();
         }
-        format!("{}.{}", name, self.image_format.extension())
+        name
+    }
+
+    pub fn file_name(&self, when: chrono_like::Stamp) -> String {
+        format!("{}.{}", self.file_stem(when), self.image_format.extension())
+    }
+
+    /// Screen recording file name: same pattern and folder, `.mp4` extension.
+    pub fn recording_name(&self, when: chrono_like::Stamp) -> String {
+        format!("{}.mp4", self.file_stem(when))
     }
 }
 
@@ -233,6 +242,9 @@ pub struct HistoryEntry {
     pub height: u32,
     pub size_bytes: u64,
     pub kind: HistoryKind,
+    /// Length of a screen recording, missing for screenshots and old entries.
+    #[serde(default)]
+    pub duration_secs: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

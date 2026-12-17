@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem};
+use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::HMODULE;
@@ -178,6 +178,110 @@ pub fn capture_monitor(monitor: &Monitor, include_cursor: bool) -> Result<Frame>
             bgra,
         })
     })
+}
+
+/// A live capture session for one monitor, used while recording.
+///
+/// The session and frame pool stay open between frames, so no new Windows
+/// Graphics Capture session is created for every video frame. The staged
+/// texture is reused until the frame size changes.
+pub struct MonitorStream {
+    _item: GraphicsCaptureItem,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    staging: Option<ID3D11Texture2D>,
+    staged_size: (u32, u32),
+}
+
+impl MonitorStream {
+    pub fn open_hmon(
+        hmon: windows::Win32::Graphics::Gdi::HMONITOR,
+        include_cursor: bool,
+    ) -> Result<Self> {
+        with_ctx(|ctx| unsafe {
+            let item: GraphicsCaptureItem = ctx.interop.CreateForMonitor(hmon)?;
+            let size = item.Size()?;
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+                &ctx.rt_device,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                size,
+            )?;
+            let session = pool.CreateCaptureSession(&item)?;
+            let _ = session.SetIsCursorCaptureEnabled(include_cursor);
+            session.StartCapture()?;
+            Ok(Self {
+                _item: item,
+                pool,
+                session,
+                staging: None,
+                staged_size: (0, 0),
+            })
+        })
+    }
+
+    /// Take the newest available frame, if any has arrived since the last call.
+    /// Returns its `(width, height)` and fills `bgra` top-down. When no new
+    /// frame is waiting this returns `Ok(None)` and leaves `bgra` unchanged.
+    pub fn grab(&mut self, bgra: &mut Vec<u8>) -> Result<Option<(u32, u32)>> {
+        // Drain the pool first and keep only the most recent frame, so a slow
+        // encoder does not get a backlog of old frames.
+        let mut latest = None;
+        while let Ok(frame) = self.pool.TryGetNextFrame() {
+            latest = Some(frame);
+        }
+        let Some(frame) = latest else {
+            return Ok(None);
+        };
+        let staging = &mut self.staging;
+        let staged_size = &mut self.staged_size;
+        with_ctx(|ctx| unsafe {
+            let surface = frame.Surface()?;
+            let access: windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess =
+                surface.cast()?;
+            let texture: ID3D11Texture2D = access.GetInterface()?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            texture.GetDesc(&mut desc);
+            let width = desc.Width;
+            let height = desc.Height;
+            if staging.is_none() || *staged_size != (width, height) {
+                desc.Usage = D3D11_USAGE_STAGING;
+                desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+                desc.BindFlags = 0;
+                desc.MiscFlags = 0;
+                desc.MipLevels = 1;
+                desc.ArraySize = 1;
+                let mut created: Option<ID3D11Texture2D> = None;
+                ctx.device.CreateTexture2D(&desc, None, Some(&mut created))?;
+                *staging = created;
+                *staged_size = (width, height);
+            }
+            let staging = staging.as_ref().ok_or_else(windows::core::Error::from_thread)?;
+            ctx.context.CopyResource(staging, &texture);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            ctx.context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let row_bytes = width as usize * 4;
+            let total = row_bytes * height as usize;
+            bgra.clear();
+            bgra.reserve(total);
+            let src = mapped.pData as *const u8;
+            for row in 0..height as usize {
+                let row_ptr = src.add(row * mapped.RowPitch as usize);
+                let slice = std::slice::from_raw_parts(row_ptr, row_bytes);
+                bgra.extend_from_slice(slice);
+            }
+            ctx.context.Unmap(staging, 0);
+            Ok(Some((width, height)))
+        })
+    }
+}
+
+impl Drop for MonitorStream {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
 }
 
 /// Copy a virtual-desktop rectangle out of already-captured monitor frames.

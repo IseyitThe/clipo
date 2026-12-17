@@ -21,6 +21,7 @@ mod sound;
 mod state;
 mod storage;
 mod theme;
+mod record;
 mod toast;
 mod tray;
 mod update;

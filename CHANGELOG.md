@@ -5,12 +5,18 @@ All notable changes to clipo are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-17
 
-### Planned
+### Added
 
-- Screen recording for v0.2.0. Until it ships, the Record card and `F9` record
-  hotkey show a short notice.
+- **Screen recording.** `F9` (or the Record card) starts a 3-second countdown
+  and records the whole monitor under the cursor to an H.264 MP4 at native
+  resolution, 30 fps, video only. A small rounded bar at the top of the
+  monitor shows the countdown, then a red dot, elapsed timer and a Stop
+  button (`F9` also stops). The bar is excluded from the capture on Windows
+  10 2004 and later. Recordings save next to screenshots using the same name
+  pattern and folder, appear in the Recent list with duration and size, and
+  show a toast when saved or if recording fails.
 
 ## [0.1.1] - 2026-12-17
 

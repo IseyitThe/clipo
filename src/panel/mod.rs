@@ -458,15 +458,34 @@ impl Panel {
         };
         self.renderer.set_translate(slide);
         self.renderer.fill_round(root, RADIUS, palette.bg);
-        let history: Vec<(String, u32, u32)> = state::with(|s| {
-            s.history
-                .iter()
-                .take(3)
-                .map(|e| (e.path.clone(), e.width, e.height))
-                .collect()
-        });
+        let history: Vec<(String, u32, u32, storage::HistoryKind, Option<u32>, u64)> =
+            state::with(|s| {
+                s.history
+                    .iter()
+                    .take(3)
+                    .map(|e| {
+                        (
+                            e.path.clone(),
+                            e.width,
+                            e.height,
+                            e.kind,
+                            e.duration_secs,
+                            e.size_bytes,
+                        )
+                    })
+                    .collect()
+            });
         let thumbs: Vec<Option<ID2D1Bitmap>> = if page == Page::Home {
-            history.iter().map(|(p, _, _)| self.thumb(p)).collect()
+            history
+                .iter()
+                .map(|(p, _, _, kind, _, _)| {
+                    if *kind == storage::HistoryKind::Screenshot {
+                        self.thumb(p)
+                    } else {
+                        None
+                    }
+                })
+                .collect()
         } else {
             Vec::new()
         };
@@ -788,11 +807,8 @@ fn action(hit: Hit) {
             }
         }
         Hit::Record => {
-            crate::toast::show(
-                crate::toast::Kind::Info,
-                &i18n::t("toast.record_soon"),
-                Some(&i18n::t("toast.record_soon_hint")),
-            );
+            hide();
+            Command::RecordArea.post(state::with(|s| s.controller));
         }
         Hit::HistMinus => {
             update(|s| s.history_limit = s.history_limit.saturating_sub(10).max(10));
@@ -879,7 +895,7 @@ fn stepper(
 fn draw_home(
     ui: &mut Ui<'_, Hit>,
     root: Rect,
-    history: &[(String, u32, u32)],
+    history: &[(String, u32, u32, storage::HistoryKind, Option<u32>, u64)],
     thumbs: &[Option<ID2D1Bitmap>],
     height: f32,
     logo: Option<&ID2D1Bitmap>,
@@ -941,13 +957,32 @@ fn draw_home(
     );
 
     let half = (PANEL_W - 32.0 - 12.0) / 2.0;
+    let recording = crate::record::is_recording();
+    let active = crate::record::is_active();
+    let record_title = if recording {
+        i18n::t("panel.recording")
+    } else if active {
+        i18n::t("panel.counting")
+    } else {
+        i18n::t("panel.record")
+    };
+    let record_chip = if recording {
+        i18n::t("recording.stop")
+    } else {
+        let key = hotkey_label("record_area");
+        if key.trim().is_empty() {
+            "F9".to_string()
+        } else {
+            key
+        }
+    };
     ui.mini_card(
         Hit::Record,
         "card.record",
         root.at(16.0, 174.0, half, 84.0),
-        &i18n::t("panel.record"),
+        &record_title,
         crate::panel::ui::MiniGlyph::Record,
-        Some(&i18n::t("panel.record_hint")),
+        Some(&record_chip),
     );
     ui.mini_card(
         Hit::CaptureFullscreen,
@@ -981,7 +1016,7 @@ fn draw_home(
         );
     } else {
         let mut y = 296.0;
-        for (index, (path, w, h)) in history.iter().enumerate() {
+        for (index, (path, w, h, kind, duration, size)) in history.iter().enumerate() {
             let row = root.at(16.0, y, PANEL_W - 32.0, 64.0);
             let (hovered, t) = ui.interact_at(Hit::Recent(index), "row.recent", index as u32, row);
             ui.card_hover(row, 16.0, t);
@@ -994,7 +1029,12 @@ fn draw_home(
                     ui.r.bitmap(bitmap, thumb);
                 }
                 None => {
-                    ui.text_centered("PNG", Font::new(TEXT_FAMILY, 9.5), thumb, ui.p.text_faint);
+                    let label = if *kind == storage::HistoryKind::Recording {
+                        "MP4"
+                    } else {
+                        "PNG"
+                    };
+                    ui.text_centered(label, Font::new(TEXT_FAMILY, 9.5), thumb, ui.p.text_faint);
                 }
             }
 
@@ -1008,8 +1048,17 @@ fn draw_home(
                 row.at(102.0, 14.0, row.width() - 122.0, 18.0),
                 ui.p.text,
             );
+            let meta = if *kind == storage::HistoryKind::Recording {
+                format!(
+                    "{}  -  {}",
+                    format_duration(duration.unwrap_or(0) as u64),
+                    format_size(*size)
+                )
+            } else {
+                format!("{w} × {h}")
+            };
             ui.text(
-                &format!("{w} × {h}"),
+                &meta,
                 Font::new(TEXT_FAMILY, 10.5),
                 row.at(102.0, 34.0, row.width() - 122.0, 16.0),
                 ui.p.text_faint,
@@ -1781,10 +1830,34 @@ fn setting_row(ui: &mut Ui<'_, Hit>, row: Rect, label: &str, hint: Option<&str>,
     }
 }
 
+fn format_duration(total_secs: u64) -> String {
+    if total_secs >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            total_secs / 3600,
+            (total_secs % 3600) / 60,
+            total_secs % 60
+        )
+    } else {
+        format!("{:02}:{:02}", total_secs / 60, total_secs % 60)
+    }
+}
+
+fn format_size(bytes: u64) -> String {
+    if bytes >= 1_048_576 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else if bytes >= 1024 {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 fn hotkey_label(which: &str) -> String {
     state::with(|s| {
         let spec = match which {
             "capture_fullscreen" => &s.settings.hotkeys.capture_fullscreen,
+            "record_area" => &s.settings.hotkeys.record_area,
             _ => &s.settings.hotkeys.capture_area,
         };
         if spec.trim().is_empty() {

@@ -1,7 +1,7 @@
 <h1 align="center">clipo</h1>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.1.1-black?style=flat-square" alt="Version 0.1.1"></a>
+  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.2.0-black?style=flat-square" alt="Version 0.2.0"></a>
   <a href="https://github.com/alper-dev/clipo"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat-square" alt="Windows 10 and 11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT licence"></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square" alt="Built with Rust"></a>
@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.1.1-111111?style=for-the-badge" alt="Download for Windows"></a>
+  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.2.0-111111?style=for-the-badge" alt="Download for Windows"></a>
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
 - **Output:** clipboard and/or file, PNG or JPEG, recent thumbnails, optional auto-delete of old shots.
 - **Native and quiet:** Direct2D panel, ~12 MB idle, 0% CPU. English and Turkish.
 - **Simple setup:** small per-user installer, no admin, silent GitHub updates.
-- **Coming in v0.2.0:** screen recording.
+- **Screen recording:** `F9` records the monitor under the cursor to an H.264 MP4 at 30 fps, with a 3-second countdown and a floating Stop bar.
 
 <p align="center">
   <img src="docs/screenshots/panel.png" alt="clipo panel" width="215">
@@ -49,7 +49,7 @@
 | Area screenshot | `F10` | Global |
 | Full screen, straight away | `Ctrl+F10` | Global |
 | Open panel | not set | Global; tray left click also opens it |
-| Record area | `F9` | Planned; shows a notice |
+| Record the monitor under the cursor | `F9` | Global; starts a 3-second countdown, and stops while recording |
 | Capture whole monitor | Right click | Area selector |
 | Capture window under cursor | Click | Area selector |
 | Cancel | `Esc` | Area selector |
@@ -80,7 +80,7 @@ Other settings: language (EN/TR), theme (System/Dark/Light), Start with Windows,
 <details>
 <summary><b>Download, build and installer</b></summary>
 
-Download `clipo-setup-0.1.1.exe` from [Releases](https://github.com/alper-dev/clipo/releases). It installs per user to `%LOCALAPPDATA%\Programs\clipo`, creates a Start Menu shortcut and an Apps & Features entry. Start with Windows and launch-after-install are on by default. No admin prompt.
+Download `clipo-setup-0.2.0.exe` from [Releases](https://github.com/alper-dev/clipo/releases). It installs per user to `%LOCALAPPDATA%\Programs\clipo`, creates a Start Menu shortcut and an Apps & Features entry. Start with Windows and launch-after-install are on by default. No admin prompt.
 
 Build from source (Rust edition 2024, MSVC build tools, Windows SDK with `rc.exe`, PowerShell):
 
@@ -101,7 +101,7 @@ Dev helper scripts in `scripts\` launch the release build and take screenshots i
 
 One process, one UI thread, one message loop. Overlay, panel, toast and installer are plain Win32 windows on that thread.
 
-- **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops.
+- **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops. Recording streams the same frames to Media Foundation H.264 MP4 at 30 fps.
 - **Overlay and quick editor:** Win32 + GDI on an offscreen back buffer, anti-aliased per-pixel strokes.
 - **Panel:** Direct2D DC render target on a per-pixel alpha layered window; DirectWrite text with bundled Outfit.
 - **Toasts and sound:** own layered window; embedded CC0 shutter sound, volume scaled in memory.

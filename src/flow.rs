@@ -82,6 +82,7 @@ pub fn deliver(frame: &Frame, _tag: &str) {
                 height: frame.height,
                 size_bytes: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
                 kind: storage::HistoryKind::Screenshot,
+                duration_secs: None,
             };
             state::with(|s| {
                 s.history.push_front(entry);

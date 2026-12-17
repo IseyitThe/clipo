@@ -1,6 +1,6 @@
 [package]
 name = "clipo"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 description = "Screenshot and screen recording tool for Windows"
 authors = ["Alper"]
@@ -30,6 +30,7 @@ windows = { version = "0.101", features = [
     "Win32_Graphics_Imaging",
     "Win32_Media",
     "Win32_Media_Audio",
+    "Win32_Media_MediaFoundation",
     "Win32_Networking_WinHttp",
     "Win32_System_Com",
     "Win32_System_DataExchange",

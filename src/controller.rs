@@ -248,11 +248,8 @@ fn dispatch(command: Command) {
         Command::OpenSettings => panel::open_settings(),
         Command::OpenWelcome => panel::open_welcome(),
         Command::RecordArea => {
-            crate::toast::show(
-                crate::toast::Kind::Info,
-                &i18n::t("toast.record_soon"),
-                Some(&i18n::t("toast.record_soon_hint")),
-            );
+            panel::hide();
+            crate::record::toggle();
         }
         Command::UpdateChanged => {
             if let Some(notice) = crate::update::take_notice() {
@@ -278,6 +275,7 @@ fn dispatch(command: Command) {
         Command::DisableHotkeys => {}
         Command::EnableHotkeys => {}
         Command::Quit => {
+            crate::record::shutdown();
             let hwnd = state::with(|s| s.controller);
             unsafe {
                 let _ = DestroyWindow(hwnd);
