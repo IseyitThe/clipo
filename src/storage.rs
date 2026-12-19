@@ -108,6 +108,10 @@ pub struct Settings {
     /// WASAPI endpoint ids chosen in the recording bar; empty = system default.
     pub record_mic_device: String,
     pub record_output_device: String,
+    /// Recording output height; 0 keeps the monitor's native resolution.
+    pub record_height: u32,
+    /// Recording frame rate: 30 or 60.
+    pub record_fps: u32,
 
     pub hotkeys: HotkeyConfig,
 }
@@ -143,6 +147,8 @@ impl Default for Settings {
             record_system_audio: true,
             record_mic_device: String::new(),
             record_output_device: String::new(),
+            record_height: 0,
+            record_fps: 30,
 
             hotkeys: HotkeyConfig::default(),
         }

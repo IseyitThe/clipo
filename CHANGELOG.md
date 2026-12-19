@@ -13,9 +13,11 @@ and this project follows [Semantic Versioning](https://semver.org).
   in the screenshot hint bar's look at the top of the monitor under the
   cursor. It has microphone and system audio switches, input and output
   device selectors (a popup list of active devices plus System default),
-  a Start button, and Enter / Esc key chips. Start (or Enter) records the
-  whole monitor immediately to an H.264 MP4 at native resolution and
-  30 fps; Esc (or `F9`) closes the bar without recording. Once recording
+  a Start button, and Enter / Esc key chips. Resolution (native plus lower
+  standard heights such as 1080p, 720p, 480p) and frame rate (30 or 60 fps)
+  have their own selectors; choices persist. Start (or Enter) records the
+  whole monitor immediately to an H.264 MP4 at the chosen resolution and
+  frame rate; Esc (or `F9`) closes the bar without recording. Once recording
   starts the bar shows a red dot, elapsed timer, Stop button and `F9` chip.
   While the bar is open the monitor under the cursor gets a live dark veil
   (not a frozen screenshot); it is removed as soon as recording starts.
@@ -24,8 +26,8 @@ and this project follows [Semantic Versioning](https://semver.org).
   slide, hovers fade and the device popup fades and slides into place.
   Microphone (WASAPI shared mode) and system audio (speaker loopback) are
   mixed into one stereo AAC track at 48 kHz; both switches can be on
-  together or turned off for video only. Device choices and switches are
-  remembered. The bar is excluded from the capture on Windows 10 2004 and
+  together or turned off for video only. Resolution, frame rate, device
+  choices and switches are remembered. The bar is excluded from the capture on Windows 10 2004 and
   later. Recordings save next to screenshots using the same name pattern
   and folder, appear in the Recent list with duration and size, and show
   a toast when saved or if recording or audio fails.

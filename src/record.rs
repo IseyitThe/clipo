@@ -72,6 +72,10 @@ const POPUP_GAP: f32 = 6.0;
 const POPUP_PAD: f32 = 8.0;
 const POPUP_ROW: f32 = 30.0;
 const REC_W: f32 = 240.0;
+const RES_SELECT_W: f32 = 88.0;
+const FPS_SELECT_W: f32 = 88.0;
+const FPS_OPTIONS: [u32; 2] = [30, 60];
+const HEIGHT_OPTIONS: [u32; 5] = [2160, 1440, 1080, 720, 480];
 
 // Colours from the screenshot hint bar (dark chip, subtle ring, blue accent
 // from the overlay's selection colour).
@@ -89,10 +93,8 @@ const SWITCH_OFF: Rgba = Rgba::rgb(0x3A3A42);
 const KNOB_OFF: Rgba = Rgba::rgb(0xB0AAAA);
 const REC_DOT: Rgba = Rgba::rgb(0xFF5A5A);
 
-const FPS: u64 = 30;
-const FRAME_NS: u64 = 1_000_000_000 / FPS;
-const FRAME_TICKS: i64 = 10_000_000 / FPS as i64;
-const AUDIO_FRAMES_PER_VIDEO_FRAME: usize = (SAMPLE_RATE / FPS as u32) as usize;
+/// Largest audio buffer needed per video frame at 30 fps.
+const AUDIO_BUFFER_BYTES: u32 = (SAMPLE_RATE / 30) * CHANNELS as u32 * 2;
 
 const STOP_RECT_DIPS: Rect = Rect {
     left: 92.0,
@@ -107,15 +109,32 @@ enum ReadyHit {
     AudioToggle,
     MicSelect,
     AudioSelect,
+    ResolutionSelect,
+    FpsSelect,
     Start,
     Cancel,
-    Device(usize),
+    PopupRow(usize),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PopupKind {
     Mic,
     Audio,
+    Resolution,
+    Fps,
+}
+
+enum PopupChoice {
+    DefaultDevice,
+    Device(String),
+    Height(u32),
+    Fps(u32),
+}
+
+struct PopupEntry {
+    label: String,
+    selected: bool,
+    choice: PopupChoice,
 }
 
 struct Ready {
@@ -555,12 +574,106 @@ fn refresh_ready_window(show: bool) {
 }
 
 fn popup_rows(ready: &Ready) -> usize {
-    let devices = match ready.popup {
-        Some(PopupKind::Mic) => &ready.mic.devices,
-        Some(PopupKind::Audio) => &ready.audio.devices,
-        None => return 0,
-    };
-    1 + devices.len().min(9)
+    match ready.popup {
+        Some(PopupKind::Mic) => 1 + ready.mic.devices.len().min(9),
+        Some(PopupKind::Audio) => 1 + ready.audio.devices.len().min(9),
+        Some(PopupKind::Resolution) => {
+            resolution_options(ready.monitor.rect.h.max(2) as u32).len()
+        }
+        Some(PopupKind::Fps) => FPS_OPTIONS.len(),
+        None => 0,
+    }
+}
+
+fn resolution_options(native: u32) -> Vec<u32> {
+    let mut options = vec![native];
+    for height in HEIGHT_OPTIONS {
+        if height < native && !options.contains(&height) {
+            options.push(height);
+        }
+    }
+    options
+}
+
+fn effective_height(setting: u32, native: u32) -> u32 {
+    if setting == 0 || setting > native {
+        native
+    } else {
+        setting & !1
+    }
+}
+
+fn resolution_label(setting: u32, native: u32) -> String {
+    format!("{}p", effective_height(setting, native))
+}
+
+fn effective_fps(setting: u32) -> u32 {
+    if setting == 60 { 60 } else { 30 }
+}
+
+fn fps_label(setting: u32) -> String {
+    format!("{} fps", effective_fps(setting))
+}
+
+fn popup_entries(kind: PopupKind, ready: &Ready, settings: &storage::Settings) -> Vec<PopupEntry> {
+    match kind {
+        PopupKind::Mic | PopupKind::Audio => {
+            let (devices, default_id, saved) = match kind {
+                PopupKind::Mic => (
+                    &ready.mic.devices,
+                    ready.mic.default_id.as_deref(),
+                    settings.record_mic_device.as_str(),
+                ),
+                _ => (
+                    &ready.audio.devices,
+                    ready.audio.default_id.as_deref(),
+                    settings.record_output_device.as_str(),
+                ),
+            };
+            let saved_valid = !saved.trim().is_empty() && devices.iter().any(|d| d.id == saved);
+            let default_label = match default_id.and_then(|id| devices.iter().find(|d| d.id == id)) {
+                Some(device) => format!("{} - {}", i18n::t("record_bar.default"), device.name),
+                None => i18n::t("record_bar.default"),
+            };
+            let mut entries = vec![PopupEntry {
+                label: default_label,
+                selected: !saved_valid,
+                choice: PopupChoice::DefaultDevice,
+            }];
+            for device in devices.iter().take(9) {
+                entries.push(PopupEntry {
+                    label: device.name.clone(),
+                    selected: saved_valid && device.id == saved,
+                    choice: PopupChoice::Device(device.id.clone()),
+                });
+            }
+            entries
+        }
+        PopupKind::Resolution => {
+            let native = ready.monitor.rect.h.max(2) as u32;
+            let selected = effective_height(settings.record_height, native);
+            resolution_options(native)
+                .into_iter()
+                .enumerate()
+                .map(|(index, height)| PopupEntry {
+                    label: format!("{height}p"),
+                    selected: height == selected,
+                    choice: PopupChoice::Height(if index == 0 { 0 } else { height }),
+                })
+                .collect()
+        }
+        PopupKind::Fps => {
+            let selected = effective_fps(settings.record_fps);
+            FPS_OPTIONS
+                .iter()
+                .map(|&fps| PopupEntry {
+                    label: format!("{fps} fps"),
+                    selected: fps == selected,
+                    choice: PopupChoice::Fps(fps),
+                })
+                .collect()
+        }
+    }
 }
 
 fn register_ready_hotkeys() {
@@ -622,11 +735,15 @@ fn ready_click(hwnd: HWND, hit: ReadyHit) {
             arm_anim(hwnd);
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
-        ReadyHit::MicSelect | ReadyHit::AudioSelect => {
-            let kind = if matches!(hit, ReadyHit::MicSelect) {
-                PopupKind::Mic
-            } else {
-                PopupKind::Audio
+        ReadyHit::MicSelect
+        | ReadyHit::AudioSelect
+        | ReadyHit::ResolutionSelect
+        | ReadyHit::FpsSelect => {
+            let kind = match hit {
+                ReadyHit::MicSelect => PopupKind::Mic,
+                ReadyHit::AudioSelect => PopupKind::Audio,
+                ReadyHit::ResolutionSelect => PopupKind::Resolution,
+                _ => PopupKind::Fps,
             };
             let currently_same = RECORDER.with(|cell| {
                 cell.borrow().as_ref().is_some_and(|rec| match &rec.phase {
@@ -647,15 +764,25 @@ fn ready_click(hwnd: HWND, hit: ReadyHit) {
                 // Refresh the endpoint list when the menu opens, so a device
                 // plugged in after F9 is offered too.
                 let refreshed = match kind {
-                    PopupKind::Mic => audio::devices(Source::Microphone),
-                    PopupKind::Audio => audio::devices(Source::SystemAudio),
+                    PopupKind::Mic => Some(audio::devices(Source::Microphone)),
+                    PopupKind::Audio => Some(audio::devices(Source::SystemAudio)),
+                    _ => None,
                 };
                 with_rec(|rec| {
                     if let Phase::Ready(ready) = &mut rec.phase {
                         ready.popup = Some(kind);
                         match kind {
-                            PopupKind::Mic => ready.mic = refreshed,
-                            PopupKind::Audio => ready.audio = refreshed,
+                            PopupKind::Mic => {
+                                if let Some(list) = refreshed {
+                                    ready.mic = list;
+                                }
+                            }
+                            PopupKind::Audio => {
+                                if let Some(list) = refreshed {
+                                    ready.audio = list;
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     if let Some(bar) = rec.bar.as_mut() {
@@ -668,36 +795,41 @@ fn ready_click(hwnd: HWND, hit: ReadyHit) {
         }
         ReadyHit::Start => post_to_bar(hwnd, WM_RECORD_START),
         ReadyHit::Cancel => post_to_bar(hwnd, WM_CANCEL_READY),
-        ReadyHit::Device(row) => {
-            let (kind, chosen) = RECORDER.with(|cell| {
+        ReadyHit::PopupRow(row) => {
+            let settings = state::with(|s| s.settings.clone());
+            let picked = RECORDER.with(|cell| {
                 let guard = cell.borrow();
                 let Some(rec) = guard.as_ref() else {
-                    return (None, String::new());
+                    return None;
                 };
                 let Phase::Ready(ready) = &rec.phase else {
-                    return (None, String::new());
+                    return None;
                 };
                 let Some(kind) = ready.popup else {
-                    return (None, String::new());
+                    return None;
                 };
-                let devices = match kind {
-                    PopupKind::Mic => &ready.mic.devices,
-                    PopupKind::Audio => &ready.audio.devices,
-                };
-                if row == 0 {
-                    (Some(kind), String::new())
-                } else {
-                    let id = devices
-                        .get(row - 1)
-                        .map(|d| d.id.clone())
-                        .unwrap_or_default();
-                    (Some(kind), id)
-                }
+                let entries = popup_entries(kind, ready, &settings);
+                entries
+                    .into_iter()
+                    .nth(row)
+                    .map(|entry| (kind, entry.choice))
             });
-            let Some(kind) = kind else { return };
-            update_saved(|s| match kind {
-                PopupKind::Mic => s.record_mic_device = chosen,
-                PopupKind::Audio => s.record_output_device = chosen,
+            let Some((kind, choice)) = picked else {
+                return;
+            };
+            update_saved(|s| match choice {
+                PopupChoice::DefaultDevice => match kind {
+                    PopupKind::Mic => s.record_mic_device.clear(),
+                    PopupKind::Audio => s.record_output_device.clear(),
+                    _ => {}
+                },
+                PopupChoice::Device(id) => match kind {
+                    PopupKind::Mic => s.record_mic_device = id,
+                    PopupKind::Audio => s.record_output_device = id,
+                    _ => {}
+                },
+                PopupChoice::Height(height) => s.record_height = height,
+                PopupChoice::Fps(fps) => s.record_fps = fps,
             });
             with_rec(|rec| {
                 if let Phase::Ready(ready) = &mut rec.phase {
@@ -721,6 +853,8 @@ struct AudioConfig {
     audio: bool,
     mic_device: String,
     audio_device: String,
+    height: u32,
+    fps: u32,
 }
 
 fn begin_recording() {
@@ -745,6 +879,8 @@ fn begin_recording() {
         audio: settings.record_system_audio,
         mic_device: settings.record_mic_device.clone(),
         audio_device: settings.record_output_device.clone(),
+        height: settings.record_height,
+        fps: effective_fps(settings.record_fps),
     };
     // Take the dim overlay off screen before the capture worker starts so it
     // can never end up in a frame.
@@ -769,10 +905,16 @@ fn begin_recording() {
     });
     show_recording_bar(&monitor);
     crate::controller::trace(&format!(
-        "record: started {} (mic={} audio={})",
+        "record: started {} (mic={} audio={} height={} fps={})",
         path.display(),
         settings.record_mic,
-        settings.record_system_audio
+        settings.record_system_audio,
+        if settings.record_height == 0 {
+            "native".to_string()
+        } else {
+            settings.record_height.to_string()
+        },
+        effective_fps(settings.record_fps)
     ));
 }
 
@@ -1587,10 +1729,14 @@ fn ready_metrics(renderer: &mut Renderer, monitor_dip_w: f32) -> ReadyMetrics {
     let start_w = 12.0 + 13.0 + 5.0 + start_text_w + 12.0;
     let enter_w = enter_text_w + 16.0;
     let esc_w = esc_text_w + 16.0;
+    let res_group = ICON + GAP_ICON + RES_SELECT_W;
+    let fps_group = ICON + GAP_ICON + FPS_SELECT_W;
     let base = PAD * 2.0
         + mic_fixed
         + audio_fixed
-        + 3.0 * DIV_TOTAL
+        + res_group
+        + fps_group
+        + 5.0 * DIV_TOTAL
         + start_w
         + GAP_CHIP
         + enter_w
@@ -1718,6 +1864,52 @@ fn draw_ready(
     x += m.select_w;
     x = draw_divider(renderer, x, mid);
 
+    // Resolution.
+    renderer.icon(
+        "monitor",
+        Rect::new(x, mid - ICON / 2.0, ICON, ICON),
+        ICON,
+        TEXT,
+    );
+    x += ICON + GAP_ICON;
+    let res_sel = Rect::new(x, mid - SELECT_H / 2.0, RES_SELECT_W, SELECT_H);
+    let res_text = resolution_label(settings.record_height, ready.monitor.rect.h.max(2) as u32);
+    draw_selector(
+        renderer,
+        res_sel,
+        &res_text,
+        false,
+        ready.popup == Some(PopupKind::Resolution),
+        hover == Some(ReadyHit::ResolutionSelect),
+        anim.hover_t,
+    );
+    hits.push((ReadyHit::ResolutionSelect, res_sel));
+    x += RES_SELECT_W;
+    x = draw_divider(renderer, x, mid);
+
+    // Frame rate.
+    renderer.icon(
+        "clock",
+        Rect::new(x, mid - ICON / 2.0, ICON, ICON),
+        ICON,
+        TEXT,
+    );
+    x += ICON + GAP_ICON;
+    let fps_sel = Rect::new(x, mid - SELECT_H / 2.0, FPS_SELECT_W, SELECT_H);
+    let fps_text = fps_label(settings.record_fps);
+    draw_selector(
+        renderer,
+        fps_sel,
+        &fps_text,
+        false,
+        ready.popup == Some(PopupKind::Fps),
+        hover == Some(ReadyHit::FpsSelect),
+        anim.hover_t,
+    );
+    hits.push((ReadyHit::FpsSelect, fps_sel));
+    x += FPS_SELECT_W;
+    x = draw_divider(renderer, x, mid);
+
     // Start + Enter.
     let start_rect = Rect::new(x, mid - 16.0, m.start_w, 32.0);
     let start_hover = if hover == Some(ReadyHit::Start) {
@@ -1775,28 +1967,25 @@ fn draw_ready(
         ),
     ));
 
-    // Device list popup, fading and sliding down when opened.
+    // Popup list (devices, resolution or frame rate), fading and sliding
+    // down when opened.
     if let Some(kind) = ready.popup {
         let popup_t = anim.popup_t.clamp(0.0, 1.0);
         let tint = |c: Rgba| c.alpha(c.a * popup_t);
-        let (devices, default_id, saved) = match kind {
-            PopupKind::Mic => (
-                &ready.mic.devices,
-                ready.mic.default_id.as_deref(),
-                settings.record_mic_device.as_str(),
-            ),
-            PopupKind::Audio => (
-                &ready.audio.devices,
-                ready.audio.default_id.as_deref(),
-                settings.record_output_device.as_str(),
-            ),
+        let entries = popup_entries(kind, ready, settings);
+        let rows = entries.len();
+        let base_w: f32 = match kind {
+            PopupKind::Mic | PopupKind::Audio => 320.0,
+            PopupKind::Resolution => 190.0,
+            PopupKind::Fps => 150.0,
         };
-        let rows = 1 + devices.len().min(9);
-        let popup_w = 320.0f32.min((m.bar_w - 16.0).max(160.0));
+        let popup_w = base_w.min((m.bar_w - 16.0).max(120.0));
         let popup_h = POPUP_PAD * 2.0 + rows as f32 * POPUP_ROW;
         let anchor_left = match kind {
             PopupKind::Mic => mic_sel.left,
             PopupKind::Audio => audio_sel.right - popup_w,
+            PopupKind::Resolution => res_sel.left,
+            PopupKind::Fps => fps_sel.left,
         };
         let left = anchor_left.clamp(8.0, (m.bar_w - popup_w - 8.0).max(8.0));
         let top = BAR_H + POPUP_GAP + (1.0 - popup_t) * 6.0;
@@ -1808,33 +1997,24 @@ fn draw_ready(
         );
         renderer.fill_round(card, 12.0, tint(HINT_BG));
 
-        let saved_valid = !saved.trim().is_empty() && devices.iter().any(|d| d.id == saved);
-        let selected_id = if saved_valid { Some(saved) } else { None };
-        let default_selected = !saved_valid;
-        let default_label = match default_id.and_then(|id| devices.iter().find(|d| d.id == id)) {
-            Some(device) => format!("{} - {}", i18n::t("record_bar.default"), device.name),
-            None => i18n::t("record_bar.default"),
-        };
         let font = selector_font();
         let label_max = (popup_w - 12.0 - 48.0).max(40.0);
-        for index in 0..rows {
+        for (index, entry) in entries.iter().enumerate() {
             let row = Rect::new(
                 left + 6.0,
                 top + POPUP_PAD + index as f32 * POPUP_ROW,
                 popup_w - 12.0,
                 POPUP_ROW - 2.0,
             );
-            if hover == Some(ReadyHit::Device(index)) {
+            if hover == Some(ReadyHit::PopupRow(index)) {
                 let hover_amt = anim.hover_t.clamp(0.0, 1.0);
-                renderer.fill_round(row, 8.0, tint(KEY_BG).alpha(popup_t * hover_amt * 0.9));
+                renderer.fill_round(
+                    row,
+                    8.0,
+                    tint(KEY_BG).alpha(popup_t * hover_amt * 0.9),
+                );
             }
-            let (raw, selected) = if index == 0 {
-                (default_label.as_str(), default_selected)
-            } else {
-                let device = &devices[index - 1];
-                (device.name.as_str(), Some(device.id.as_str()) == selected_id)
-            };
-            let label = fit_text(renderer, raw, &font, label_max);
+            let label = fit_text(renderer, &entry.label, &font, label_max);
             let (w, h) = renderer.measure(&label, &font, 10_000.0);
             renderer.text(
                 &label,
@@ -1847,7 +2027,7 @@ fn draw_ready(
                 ),
                 tint(TEXT),
             );
-            if selected {
+            if entry.selected {
                 renderer.icon(
                     "check",
                     Rect::new(
@@ -1860,7 +2040,7 @@ fn draw_ready(
                     tint(ACCENT),
                 );
             }
-            hits.push((ReadyHit::Device(index), row));
+            hits.push((ReadyHit::PopupRow(index), row));
         }
     }
 
@@ -2139,6 +2319,22 @@ fn run_recording(
         std::thread::sleep(Duration::from_millis(2));
     };
 
+    let fps = effective_fps(audio_cfg.fps);
+    let fps64 = fps as u64;
+    let frames_per_tick = (SAMPLE_RATE / fps) as usize;
+    let frame_ns = 1_000_000_000 / fps64;
+    let video_timestamp = |index: i64| index * 10_000_000 / fps as i64;
+
+    let (out_w, out_h) = if audio_cfg.height > 0 && audio_cfg.height < height {
+        let oh = (audio_cfg.height & !1).max(2).min(height & !1);
+        let ow = (((width as f64 * oh as f64 / height as f64) / 2.0).round().max(1.0) as u32) * 2;
+        (ow.max(2), oh.max(2))
+    } else {
+        (width, height)
+    };
+    let scale_needed = out_w != width || out_h != height;
+    let mut scaled: Vec<u8> = Vec::new();
+
     let with_audio = audio_cfg.mic || audio_cfg.audio;
     let mut audio = if with_audio {
         Some(AudioSet::start(
@@ -2149,24 +2345,30 @@ fn run_recording(
         None
     };
 
-    let mut sink = MfSink::new(path, width, height, with_audio).map_err(|error| {
+    let mut sink = MfSink::new(path, out_w, out_h, with_audio, fps).map_err(|error| {
         crate::controller::trace(&format!("record: writer setup failed: {error}"));
         error
     })?;
 
     let start = Instant::now();
-    sink.write_frame(&bgra, 0).map_err(|e| {
-        crate::controller::trace(&format!("record: first write failed: {e}"));
-        e
-    })?;
+    if scale_needed {
+        scale_bgra(&bgra, width, height, out_w, out_h, &mut scaled);
+    }
+    let first_frame: &[u8] = if scale_needed { &scaled } else { &bgra };
+    let first_duration = video_timestamp(1) - video_timestamp(0);
+    sink.write_frame(first_frame, 0, first_duration)
+        .map_err(|e| {
+            crate::controller::trace(&format!("record: first write failed: {e}"));
+            e
+        })?;
     if let Some(set) = audio.as_mut() {
-        let pcm = set.mix_frames(AUDIO_FRAMES_PER_VIDEO_FRAME);
+        let pcm = set.mix_frames(frames_per_tick);
         sink.write_audio(&pcm)?;
     }
     let mut frame_index: i64 = 1;
 
     while !stop.load(Ordering::Relaxed) {
-        let target = start + Duration::from_nanos(frame_index as u64 * FRAME_NS);
+        let target = start + Duration::from_nanos(frame_index as u64 * frame_ns);
         let now = Instant::now();
         if target > now {
             std::thread::sleep(target - now);
@@ -2184,13 +2386,19 @@ fn run_recording(
                 return Err("Screen capture stopped".into());
             }
         }
-        let timestamp = frame_index * 10_000_000 / FPS as i64;
-        sink.write_frame(&bgra, timestamp).map_err(|e| {
-            crate::controller::trace(&format!("record: write failed: {e}"));
-            e
-        })?;
+        if scale_needed {
+            scale_bgra(&bgra, width, height, out_w, out_h, &mut scaled);
+        }
+        let frame_slice: &[u8] = if scale_needed { &scaled } else { &bgra };
+        let timestamp = video_timestamp(frame_index);
+        let duration = video_timestamp(frame_index + 1) - timestamp;
+        sink.write_frame(frame_slice, timestamp, duration)
+            .map_err(|e| {
+                crate::controller::trace(&format!("record: write failed: {e}"));
+                e
+            })?;
         if let Some(set) = audio.as_mut() {
-            let pcm = set.mix_frames(AUDIO_FRAMES_PER_VIDEO_FRAME);
+            let pcm = set.mix_frames(frames_per_tick);
             sink.write_audio(&pcm)?;
         }
         frame_index += 1;
@@ -2202,13 +2410,85 @@ fn run_recording(
     })?;
     let size_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     // Whole seconds elapsed, at least 1 so the history line never says 00:00.
-    let duration_secs = ((frame_index as u64 * FRAME_NS) / 1_000_000_000).max(1) as u32;
+    let duration_secs = ((frame_index as u64) / fps64).max(1) as u32;
+    crate::controller::trace(&format!(
+        "record: encoded {}x{} @ {} fps ({} frames)",
+        out_w, out_h, fps, frame_index
+    ));
     Ok(RecInfo {
-        width,
-        height,
+        width: out_w,
+        height: out_h,
         duration_secs,
         size_bytes,
     })
+}
+
+
+/// Area-average (bilinear) BGRA downscale for monitors larger than the
+/// chosen output height. The destination keeps the monitor's aspect ratio.
+fn scale_bgra(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32, out: &mut Vec<u8>) {
+    let dst_len = dw as usize * dh as usize * 4;
+    out.clear();
+    out.resize(dst_len, 0);
+    if sw < 2 || sh < 2 || dw < 2 || dh < 2 {
+        return;
+    }
+    let sw_us = sw as usize;
+    let sh_us = sh as usize;
+    let dst_us = dw as usize;
+    if src.len() < sw_us * sh_us * 4 {
+        return;
+    }
+    let max_p = |len: u32| -> u64 {
+        ((len.saturating_sub(1)) as u64) * 256
+    };
+    let x_map: Vec<(usize, usize, u32)> = (0..dw)
+        .map(|dx| {
+            let pos = ((dx as u64 * 2 + 1) * sw as u64 * 128 / dw as u64)
+                .saturating_sub(128)
+                .min(max_p(sw));
+            let x0 = (pos >> 8) as usize;
+            let x1 = (x0 + 1).min(sw_us - 1);
+            (x0, x1, (pos & 0xFF) as u32)
+        })
+        .collect();
+    let y_map: Vec<(usize, usize, u32)> = (0..dh)
+        .map(|dy| {
+            let pos = ((dy as u64 * 2 + 1) * sh as u64 * 128 / dh as u64)
+                .saturating_sub(128)
+                .min(max_p(sh));
+            let y0 = (pos >> 8) as usize;
+            let y1 = (y0 + 1).min(sh_us - 1);
+            (y0, y1, (pos & 0xFF) as u32)
+        })
+        .collect();
+    let src_stride = sw_us * 4;
+    let dst_stride = dst_us * 4;
+    for dy in 0..dh as usize {
+        let (y0, y1, wy) = y_map[dy];
+        let iy0 = 256 - wy;
+        let iy1 = wy;
+        let row0 = &src[y0 * src_stride..(y0 + 1) * src_stride];
+        let row1 = &src[y1 * src_stride..(y1 + 1) * src_stride];
+        let out_row = &mut out[dy * dst_stride..(dy + 1) * dst_stride];
+        for dx in 0..dst_us {
+            let (x0, x1, wx) = x_map[dx];
+            let ix0 = 256 - wx;
+            let ix1 = wx;
+            let a = x0 * 4;
+            let b = x1 * 4;
+            let o = dx * 4;
+            for c in 0..4 {
+                let p00 = row0[a + c] as u32;
+                let p01 = row0[b + c] as u32;
+                let p10 = row1[a + c] as u32;
+                let p11 = row1[b + c] as u32;
+                let top = p00 * ix0 + p01 * ix1;
+                let bottom = p10 * ix0 + p11 * ix1;
+                out_row[o + c] = ((top * iy0 + bottom * iy1) >> 16) as u8;
+            }
+        }
+    }
 }
 
 struct AudioStream {
@@ -2235,7 +2515,9 @@ impl MfSink {
         width: u32,
         height: u32,
         with_audio: bool,
+        fps: u32,
     ) -> Result<Self, String> {
+        let fps64 = fps as u64;
         unsafe {
             let wide = HSTRING::from(path.to_string_lossy().to_string());
             let writer = MFCreateSinkWriterFromURL(
@@ -2252,7 +2534,7 @@ impl MfSink {
             output
                 .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
                 .map_err(|e| format!("codec: {e:?}"))?;
-            let bitrate = ((width as u64 * height as u64 * 4).clamp(2_000_000, 16_000_000)) as u32;
+            let bitrate = ((width as u64 * height as u64 * 4 * fps64 / 30).clamp(2_000_000, 24_000_000)) as u32;
             output
                 .SetUINT32(&MF_MT_AVG_BITRATE, bitrate)
                 .map_err(|e| format!("bitrate: {e:?}"))?;
@@ -2260,7 +2542,7 @@ impl MfSink {
                 .SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)
                 .map_err(|e| format!("size: {e:?}"))?;
             output
-                .SetUINT64(&MF_MT_FRAME_RATE, (FPS << 32) | 1)
+                .SetUINT64(&MF_MT_FRAME_RATE, (fps64 << 32) | 1)
                 .map_err(|e| format!("rate: {e:?}"))?;
             output
                 .SetUINT32(
@@ -2333,10 +2615,8 @@ impl MfSink {
                     .map_err(|e| format!("audio input media type: {e:?}"))?;
 
                 let audio_sample = MFCreateSample().map_err(|e| format!("audio sample: {e:?}"))?;
-                let audio_buffer = MFCreateMemoryBuffer(
-                    (AUDIO_FRAMES_PER_VIDEO_FRAME * CHANNELS * 2) as u32,
-                )
-                .map_err(|e| format!("audio buffer: {e:?}"))?;
+                let audio_buffer = MFCreateMemoryBuffer(AUDIO_BUFFER_BYTES)
+                    .map_err(|e| format!("audio buffer: {e:?}"))?;
                 audio_sample
                     .AddBuffer(&audio_buffer)
                     .map_err(|e| format!("audio add buffer: {e:?}"))?;
@@ -2359,7 +2639,7 @@ impl MfSink {
                 .SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)
                 .map_err(|e| format!("input size: {e:?}"))?;
             input
-                .SetUINT64(&MF_MT_FRAME_RATE, (FPS << 32) | 1)
+                .SetUINT64(&MF_MT_FRAME_RATE, (fps64 << 32) | 1)
                 .map_err(|e| format!("input rate: {e:?}"))?;
             input
                 .SetUINT32(
@@ -2396,7 +2676,7 @@ impl MfSink {
         }
     }
 
-    fn write_frame(&mut self, bgra: &[u8], timestamp: i64) -> Result<(), String> {
+    fn write_frame(&mut self, bgra: &[u8], timestamp: i64, duration: i64) -> Result<(), String> {
         let row = self.width as usize * 4;
         let h = self.height as usize;
         if bgra.len() < row * h {
@@ -2423,7 +2703,7 @@ impl MfSink {
                 .SetSampleTime(timestamp)
                 .map_err(|e| format!("sample time: {e:?}"))?;
             self.sample
-                .SetSampleDuration(FRAME_TICKS)
+                .SetSampleDuration(duration)
                 .map_err(|e| format!("sample duration: {e:?}"))?;
             self.writer
                 .WriteSample(self.stream_index, &self.sample)
@@ -2493,5 +2773,40 @@ mod tests {
         assert_eq!(format_duration(0), "00:00");
         assert_eq!(format_duration(65), "01:05");
         assert_eq!(format_duration(3600 + 61), "1:01:01");
+    }
+
+    #[test]
+    fn resolution_and_fps_choices() {
+        assert_eq!(effective_height(0, 1080), 1080);
+        assert_eq!(effective_height(720, 1080), 720);
+        assert_eq!(effective_height(2160, 1080), 1080);
+        assert_eq!(resolution_options(1080), vec![1080, 720, 480]);
+        assert_eq!(resolution_options(1440), vec![1440, 1080, 720, 480]);
+        assert_eq!(resolution_options(720), vec![720, 480]);
+        assert_eq!(effective_fps(0), 30);
+        assert_eq!(effective_fps(60), 60);
+        assert_eq!(effective_fps(59), 30);
+        assert_eq!(fps_label(60), "60 fps");
+    }
+
+    #[test]
+    fn downscale_keeps_average_colour() {
+        let src: Vec<u8> = (0..4 * 4 * 4).map(|i| if i % 4 == 2 { 120 } else { 40 }).collect();
+        let mut out = Vec::new();
+        scale_bgra(&src, 4, 4, 2, 2, &mut out);
+        assert_eq!(out.len(), 2 * 2 * 4);
+        assert!(out.chunks(4).all(|p| p == [40, 40, 120, 40]));
+        // Horizontal gradient: left two columns dark, right two bright.
+        let mut src2 = Vec::new();
+        for _y in 0..2 {
+            for x in 0..4 {
+                let v = if x < 2 { 0u8 } else { 200u8 };
+                src2.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let mut out2 = Vec::new();
+        scale_bgra(&src2, 4, 2, 2, 2, &mut out2);
+        let row: Vec<u8> = out2.chunks(4).map(|p| p[0]).collect();
+        assert!(row[0] < 20 && row[1] > 180, "{row:?}");
     }
 }
