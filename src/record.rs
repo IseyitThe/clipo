@@ -2856,7 +2856,11 @@ fn run_recording_gpu(
         sink.write_audio(&pcm).map_err(AttemptErr::Fatal)?;
     }
     let mut frame_index: i64 = 1;
-    let mut slot = 1 % GPU_RING;
+    // Ring cursor and the texture of the last captured frame. When Windows
+    // Graphics Capture has no new frame this instant, repeat that texture
+    // instead of writing an uninitialized or stale ring slot.
+    let mut next_slot = 1 % GPU_RING;
+    let mut last_slot = 0usize;
 
     while !stop.load(Ordering::Relaxed) {
         let target = start + Duration::from_nanos(frame_index as u64 * frame_ns);
@@ -2870,25 +2874,34 @@ fn run_recording_gpu(
         if scale_needed {
             let source = source_texture.as_ref().expect("gpu source");
             match stream.grab_gpu(source) {
-                Ok(Some(dims)) if dims != (width, height) => {
-                    return Err(AttemptErr::Fatal(
-                        "The display size changed while recording".into(),
-                    ));
+                Ok(Some(dims)) => {
+                    if dims != (width, height) {
+                        return Err(AttemptErr::Fatal(
+                            "The display size changed while recording".into(),
+                        ));
+                    }
+                    scaler.as_ref().expect("gpu scaler").render(next_slot);
+                    last_slot = next_slot;
+                    next_slot = (next_slot + 1) % GPU_RING;
                 }
-                Ok(_) => scaler.as_ref().expect("gpu scaler").render(slot),
+                Ok(None) => {}
                 Err(error) => {
                     crate::controller::trace(&format!("record: gpu grab error: {error:?}"));
                     return Err(AttemptErr::Fatal("Screen capture stopped".into()));
                 }
             }
         } else {
-            match stream.grab_gpu(&ring[slot]) {
-                Ok(Some(dims)) if dims != (width, height) => {
-                    return Err(AttemptErr::Fatal(
-                        "The display size changed while recording".into(),
-                    ));
+            match stream.grab_gpu(&ring[next_slot]) {
+                Ok(Some(dims)) => {
+                    if dims != (width, height) {
+                        return Err(AttemptErr::Fatal(
+                            "The display size changed while recording".into(),
+                        ));
+                    }
+                    last_slot = next_slot;
+                    next_slot = (next_slot + 1) % GPU_RING;
                 }
-                Ok(_) => {}
+                Ok(None) => {}
                 Err(error) => {
                     crate::controller::trace(&format!("record: gpu grab error: {error:?}"));
                     return Err(AttemptErr::Fatal("Screen capture stopped".into()));
@@ -2897,7 +2910,7 @@ fn run_recording_gpu(
         }
         let timestamp = video_timestamp(frame_index);
         let duration = video_timestamp(frame_index + 1) - timestamp;
-        sink.write_gpu_frame(&ring[slot], timestamp, duration)
+        sink.write_gpu_frame(&ring[last_slot], timestamp, duration)
             .map_err(|e| {
                 crate::controller::trace(&format!("record: gpu write failed: {e}"));
                 AttemptErr::Fatal(e)
@@ -2906,7 +2919,6 @@ fn run_recording_gpu(
             let pcm = set.mix_frames(frames_per_tick);
             sink.write_audio(&pcm).map_err(AttemptErr::Fatal)?;
         }
-        slot = (slot + 1) % GPU_RING;
         frame_index += 1;
     }
 
