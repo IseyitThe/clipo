@@ -252,7 +252,12 @@ fn paint(hwnd: HWND) {
             Rgba::rgb(0x000000).alpha(0.18),
         );
         renderer.fill_round(root, RADIUS, palette.surface.alpha(SURFACE_ALPHA));
-        renderer.stroke_round(root, RADIUS, 1.0, palette.border.alpha(0.14));
+        renderer.stroke_round(
+            root.inset(0.5),
+            (RADIUS - 0.5).max(0.0),
+            1.0,
+            palette.border.alpha(0.14),
+        );
 
         let disc = Rect::new(PADDING, (HEIGHT - ICON) / 2.0, ICON, ICON);
         renderer.fill_round(disc, ICON / 2.0, accent.alpha(0.16));

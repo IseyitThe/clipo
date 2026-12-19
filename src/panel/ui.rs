@@ -153,14 +153,15 @@ impl<H: Copy + Eq> Ui<'_, H> {
     pub fn card(&mut self, rect: Rect, radius: f32) {
         self.r.fill_round(rect, radius, self.p.surface);
         self.r
-            .stroke_round(rect.inset(0.5), radius, 1.0, self.p.border);
+            .stroke_round(rect.inset(0.5), (radius - 0.5).max(0.0), 1.0, self.p.border);
     }
 
     pub fn card_hover(&mut self, rect: Rect, radius: f32, t: f32) {
         let fill = self.p.surface.mix(self.p.surface_hover, t);
         let border = self.p.border.mix(self.p.border_strong, t);
         self.r.fill_round(rect, radius, fill);
-        self.r.stroke_round(rect.inset(0.5), radius, 1.0, border);
+        self.r
+            .stroke_round(rect.inset(0.5), (radius - 0.5).max(0.0), 1.0, border);
     }
 
     // -- controls -----------------------------------------------------------
@@ -183,7 +184,7 @@ impl<H: Copy + Eq> Ui<'_, H> {
             let base = self.p.surface.mix(self.p.surface_hover, 0.5 + t * 0.5);
             self.r.fill_round(rect, radius, base);
             self.r
-                .stroke_round(rect.inset(0.5), radius, 1.0, self.p.border_strong);
+                .stroke_round(rect.inset(0.5), (radius - 0.5).max(0.0), 1.0, self.p.border_strong);
         } else {
             self.card_hover(rect, radius, t);
         }
@@ -296,7 +297,7 @@ impl<H: Copy + Eq> Ui<'_, H> {
         self.r.fill_round(rect, radius, bg);
         if !primary {
             self.r
-                .stroke_round(rect.inset(0.5), radius, 1.0, self.p.border);
+                .stroke_round(rect.inset(0.5), (radius - 0.5).max(0.0), 1.0, self.p.border);
         }
         self.text_centered(label, Font::new(TEXT_FAMILY, 12.5).bold(), rect, fg);
     }
@@ -321,7 +322,7 @@ impl<H: Copy + Eq> Ui<'_, H> {
         self.r.fill_round(track, 13.0, track_color);
         if !on {
             self.r
-                .stroke_round(track.inset(0.5), 13.0, 1.0, self.p.border);
+                .stroke_round(track.inset(0.5), 12.5, 1.0, self.p.border);
         }
 
         let progress = self.anims.goal(value_key, if on { 1.0 } else { 0.0 });
@@ -334,8 +335,12 @@ impl<H: Copy + Eq> Ui<'_, H> {
     /// Segmented control. One hit id per segment.
     pub fn segmented(&mut self, hits: &[H], rect: Rect, labels: &[&str], selected: usize) {
         self.r.fill_round(rect, rect.height() / 2.0, self.p.surface);
-        self.r
-            .stroke_round(rect.inset(0.5), rect.height() / 2.0, 1.0, self.p.border);
+        self.r.stroke_round(
+            rect.inset(0.5),
+            (rect.height() / 2.0 - 0.5).max(0.0),
+            1.0,
+            self.p.border,
+        );
 
         let seg_w = rect.width() / labels.len() as f32;
         for (i, label) in labels.iter().enumerate() {
