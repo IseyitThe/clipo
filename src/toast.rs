@@ -244,13 +244,6 @@ fn paint(hwnd: HWND) {
         let renderer = &mut toast.renderer;
         renderer.begin();
         renderer.clear(Rgba::transparent());
-        // A faint black halo keeps the edge readable over bright wallpapers
-        // without needing a blur.
-        renderer.fill_round(
-            Rect::new(-2.0, -1.0, width + 4.0, HEIGHT + 3.0),
-            RADIUS + 2.0,
-            Rgba::rgb(0x000000).alpha(0.18),
-        );
         renderer.fill_round(root, RADIUS, palette.surface.alpha(SURFACE_ALPHA));
         renderer.stroke_round(
             root.inset(0.5),
