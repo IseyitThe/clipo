@@ -1057,6 +1057,25 @@ fn finish_recording(recording: Recording, silent: bool) {
 // Bar window
 // ---------------------------------------------------------------------------
 
+/// Put the recording bar back on top after the dim layer was clicked. A
+/// topmost borderless window still gets raised when clicked, which would
+/// cover the bar and make it unclickable until it is lifted again.
+fn raise_bar() {
+    if let Some(hwnd) = bar_hwnd() {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+            );
+        }
+    }
+}
+
 fn bar_hwnd() -> Option<HWND> {
     RECORDER.with(|cell| {
         cell.borrow()
@@ -1232,9 +1251,25 @@ extern "system" fn dim_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
+            WM_MOUSEACTIVATE => {
+                raise_bar();
+                LRESULT(MA_NOACTIVATE as isize)
+            }
             // Swallow clicks on the dimmed area so they do not reach the app
-            // underneath while the recording bar is open.
-            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => LRESULT(0),
+            // underneath while the recording bar is open. Clicking the dim
+            // must not lift it over the bar, so keep the bar topmost.
+            WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_LBUTTONDBLCLK
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONUP
+            | WM_RBUTTONDBLCLK
+            | WM_MBUTTONDOWN
+            | WM_MBUTTONUP
+            | WM_MBUTTONDBLCLK => {
+                raise_bar();
+                LRESULT(0)
+            }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
