@@ -27,7 +27,7 @@
 - **Output:** clipboard and/or file, PNG or JPEG, recent thumbnails, optional auto-delete of old shots.
 - **Native and quiet:** Direct2D panel, ~12 MB idle, 0% CPU. English and Turkish.
 - **Simple setup:** small per-user installer, no admin, silent GitHub updates.
-- **Screen recording:** `F9` records the monitor under the cursor to an H.264 MP4 at 30 fps, with a 3-second countdown and a floating Stop bar.
+- **Screen recording:** `F9` opens a bar on the monitor under the cursor to pick microphone and system audio devices (or turn them off), then Start records that monitor to an H.264 + AAC MP4 at 30 fps. Enter starts, Esc cancels, F9 stops.
 
 <p align="center">
   <img src="docs/screenshots/panel.png" alt="clipo panel" width="215">
@@ -49,7 +49,7 @@
 | Area screenshot | `F10` | Global |
 | Full screen, straight away | `Ctrl+F10` | Global |
 | Open panel | not set | Global; tray left click also opens it |
-| Record the monitor under the cursor | `F9` | Global; starts a 3-second countdown, and stops while recording |
+| Show the recording bar / stop | `F9` | Global; Start or Enter records, Esc cancels before starting |
 | Capture whole monitor | Right click | Area selector |
 | Capture window under cursor | Click | Area selector |
 | Cancel | `Esc` | Area selector |
@@ -101,7 +101,7 @@ Dev helper scripts in `scripts\` launch the release build and take screenshots i
 
 One process, one UI thread, one message loop. Overlay, panel, toast and installer are plain Win32 windows on that thread.
 
-- **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops. Recording streams the same frames to Media Foundation H.264 MP4 at 30 fps.
+- **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops. Recording streams the same frames to Media Foundation H.264 MP4 at 30 fps; WASAPI microphone and system loopback are mixed into one stereo AAC track.
 - **Overlay and quick editor:** Win32 + GDI on an offscreen back buffer, anti-aliased per-pixel strokes.
 - **Panel:** Direct2D DC render target on a per-pixel alpha layered window; DirectWrite text with bundled Outfit.
 - **Toasts and sound:** own layered window; embedded CC0 shutter sound, volume scaled in memory.

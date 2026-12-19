@@ -46,6 +46,9 @@ pub fn glyph(name: &str) -> Option<char> {
     "undo-2" => 0xE2A1,
     "type" => 0xE198,
     "opacity" => 0xE835,
+    "play" => 0xE13C,
+    "volume-2" => 0xE1AB,
+    "mic" => 0xE118,
         _ => return None,
     };
     char::from_u32(cp)

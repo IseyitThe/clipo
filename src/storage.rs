@@ -100,6 +100,15 @@ pub struct Settings {
     pub close_panel_on_focus_loss: bool,
     pub history_limit: u32,
 
+    /// Record the microphone into the MP4. Off by default; opt in from the
+    /// recording bar.
+    pub record_mic: bool,
+    /// Record the selected output device's sound (WASAPI loopback).
+    pub record_system_audio: bool,
+    /// WASAPI endpoint ids chosen in the recording bar; empty = system default.
+    pub record_mic_device: String,
+    pub record_output_device: String,
+
     pub hotkeys: HotkeyConfig,
 }
 
@@ -129,6 +138,11 @@ impl Default for Settings {
             start_with_windows: false,
             close_panel_on_focus_loss: true,
             history_limit: 200,
+
+            record_mic: false,
+            record_system_audio: true,
+            record_mic_device: String::new(),
+            record_output_device: String::new(),
 
             hotkeys: HotkeyConfig::default(),
         }

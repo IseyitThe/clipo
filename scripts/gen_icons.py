@@ -61,6 +61,9 @@ ICONS = [
     "undo-2",
     "type",
     "opacity",
+    "play",
+    "volume-2",
+    "mic",
 ]
 
 

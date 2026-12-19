@@ -5,18 +5,25 @@ All notable changes to clipo are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org).
 
-## [0.2.0] - 2026-12-17
+## [0.2.0] - 2026-12-19
 
 ### Added
 
-- **Screen recording.** `F9` (or the Record card) starts a 3-second countdown
-  and records the whole monitor under the cursor to an H.264 MP4 at native
-  resolution, 30 fps, video only. A small rounded bar at the top of the
-  monitor shows the countdown, then a red dot, elapsed timer and a Stop
-  button (`F9` also stops). The bar is excluded from the capture on Windows
-  10 2004 and later. Recordings save next to screenshots using the same name
-  pattern and folder, appear in the Recent list with duration and size, and
-  show a toast when saved or if recording fails.
+- **Screen recording.** `F9` (or the Record card) opens a pre-recording bar
+  in the screenshot hint bar's look at the top of the monitor under the
+  cursor. It has microphone and system audio switches, input and output
+  device selectors (a popup list of active devices plus System default),
+  a Start button, and Enter / Esc key chips. Start (or Enter) records the
+  whole monitor immediately to an H.264 MP4 at native resolution and
+  30 fps; Esc (or `F9`) closes the bar without recording. Once recording
+  starts the bar shows a red dot, elapsed timer, Stop button and `F9` chip.
+  Microphone (WASAPI shared mode) and system audio (speaker loopback) are
+  mixed into one stereo AAC track at 48 kHz; both switches can be on
+  together or turned off for video only. Device choices and switches are
+  remembered. The bar is excluded from the capture on Windows 10 2004 and
+  later. Recordings save next to screenshots using the same name pattern
+  and folder, appear in the Recent list with duration and size, and show
+  a toast when saved or if recording or audio fails.
 
 ## [0.1.1] - 2026-12-17
 

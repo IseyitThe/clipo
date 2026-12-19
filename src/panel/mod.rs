@@ -958,11 +958,8 @@ fn draw_home(
 
     let half = (PANEL_W - 32.0 - 12.0) / 2.0;
     let recording = crate::record::is_recording();
-    let active = crate::record::is_active();
     let record_title = if recording {
         i18n::t("panel.recording")
-    } else if active {
-        i18n::t("panel.counting")
     } else {
         i18n::t("panel.record")
     };
