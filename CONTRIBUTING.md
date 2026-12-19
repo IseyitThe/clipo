@@ -135,7 +135,7 @@ see [SECURITY.md](SECURITY.md).
 2. Fork, create a focused branch, and keep commits scoped.
 3. Add or update tests where logic allows (`cargo test --release`), and check
    the change in the real release build for UI work.
-4. Add a line under `[Unreleased]` in `CHANGELOG.md` for behaviour changes.
+4. Add a line in `CHANGELOG.md` for behaviour changes (under the next version heading).
 5. Update the README or translations if the change affects them.
 6. Open the pull request with a short summary and how you verified it.
 

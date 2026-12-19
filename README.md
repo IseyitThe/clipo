@@ -107,7 +107,7 @@ One process, one UI thread, one message loop. Overlay, panel, toast and installe
 - **Panel:** Direct2D DC render target on a per-pixel alpha layered window; DirectWrite text with bundled Outfit.
 - **Toasts and sound:** own layered window; embedded CC0 shutter sound, volume scaled in memory.
 - **Installer:** one Rust binary that installs and copies itself as the uninstaller.
-- **Auto-update:** WinHTTP against the GitHub Releases API (startup + every 6 hours).
+- **Auto-update:** WinHTTP against the GitHub Releases API (startup + every 6 hours); installed copies also refresh the uninstaller and Apps & Features version.
 
 ```
 src/
