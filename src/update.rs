@@ -3,9 +3,13 @@
 //! On startup, and then every few hours, a background thread asks GitHub for
 //! the latest release. When its tag is newer than this build, the release's
 //! `clipo.exe` asset is downloaded, swapped in beside the running exe and a
-//! fresh copy is started. The new copy waits for the old process to exit,
-//! takes the single-instance mutex and shows an "Updated" toast.
+//! fresh copy is started. For an installed copy, the matching setup exe is
+//! also run in silent mode to refresh `uninstall.exe` and the Apps & features
+//! version. The new app waits for the old process to exit, takes the
+//! single-instance mutex and shows an "Updated" toast.
 
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +25,7 @@ pub const REPO_URL: &str = "https://github.com/alper-dev/clipo";
 const API_HOST: &str = "api.github.com";
 const API_PATH: &str = "/repos/alper-dev/clipo/releases/latest";
 const ASSET_NAME: &str = "clipo.exe";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(4);
 
@@ -188,12 +193,19 @@ fn check_and_apply(hwnd: isize, notice: &mut Option<Notice>) -> bool {
         *notice = Some(Notice::Failed);
         return false;
     };
-    if bytes.len() < 100_000 || bytes.first_chunk::<2>() != Some(b"MZ") {
+    if !looks_like_exe(&bytes) {
         trace(&format!("update: downloaded file is not an exe ({} bytes)", bytes.len()));
         *notice = Some(Notice::Failed);
         return false;
     }
-    if !apply_update(&bytes, hwnd) {
+    // Installed copies also refresh the uninstaller/Apps & features entry.
+    // A missing or failed setup download must not block the app update.
+    let setup_bytes = if is_installed_copy() {
+        download_setup(&json, tag)
+    } else {
+        None
+    };
+    if !apply_update(&bytes, setup_bytes.as_deref(), hwnd) {
         trace("update: could not replace the exe");
         *notice = Some(Notice::Failed);
         return false;
@@ -218,10 +230,96 @@ fn asset_url(json: &serde_json::Value, _tag: &str) -> Option<String> {
     pick.get("browser_download_url")?.as_str().map(str::to_string)
 }
 
+fn looks_like_exe(bytes: &[u8]) -> bool {
+    bytes.len() >= 100_000 && bytes.first_chunk::<2>() == Some(b"MZ")
+}
+
+/// True when this process is running from the per-user install folder that
+/// contains the uninstaller; portable copies are left alone.
+fn is_installed_copy() -> bool {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return false;
+    };
+    let expected = PathBuf::from(local).join("Programs").join("clipo");
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    exe.parent().is_some_and(|dir| {
+        dir.to_string_lossy()
+            .eq_ignore_ascii_case(&expected.to_string_lossy())
+    })
+}
+
+/// Download the release's setup exe, used to refresh the uninstaller.
+fn download_setup(json: &serde_json::Value, tag: &str) -> Option<Vec<u8>> {
+    let Some(url) = setup_asset_url(json, tag) else {
+        trace("update: release has no setup asset; uninstaller not refreshed");
+        return None;
+    };
+    let Some((host, path)) = split_https(&url) else {
+        trace(&format!("update: setup url not https: {url}"));
+        return None;
+    };
+    let Some(bytes) = http_get(&host, &path) else {
+        trace("update: setup download failed");
+        return None;
+    };
+    if !looks_like_exe(&bytes) {
+        trace(&format!(
+            "update: setup download is not an exe ({} bytes)",
+            bytes.len()
+        ));
+        return None;
+    }
+    Some(bytes)
+}
+
+/// Run the downloaded setup in its silent uninstaller-refresh mode.
+fn refresh_uninstaller(setup_bytes: &[u8]) -> bool {
+    let temp = std::env::temp_dir().join(format!(
+        "clipo-setup-update-{}.exe",
+        std::process::id()
+    ));
+    if std::fs::write(&temp, setup_bytes).is_err() {
+        return false;
+    }
+    let status = std::process::Command::new(&temp)
+        .arg("--update-uninstaller")
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    let _ = std::fs::remove_file(&temp);
+    status.is_ok_and(|s| s.success())
+}
+
+/// The release's setup exe, named `clipo-setup-<version>.exe`.
+fn setup_asset_url(json: &serde_json::Value, tag: &str) -> Option<String> {
+    let assets = json.get("assets")?.as_array()?;
+    let version = tag.trim_start_matches(['v', 'V']);
+    let expected = format!("clipo-setup-{version}.exe");
+    fn name_of(a: &serde_json::Value) -> Option<&str> {
+        a.get("name").and_then(|n| n.as_str())
+    }
+    let exact = assets
+        .iter()
+        .find(|a| name_of(a).is_some_and(|n| n.eq_ignore_ascii_case(&expected)));
+    let fallback = assets.iter().find(|a| {
+        name_of(a).is_some_and(|n| {
+            let lower = n.to_ascii_lowercase();
+            lower.starts_with("clipo-setup-") && lower.ends_with(".exe")
+        })
+    });
+    exact
+        .or(fallback)?
+        .get("browser_download_url")?
+        .as_str()
+        .map(str::to_string)
+}
+
 /// Replace the running exe with `bytes`, start the new copy and ask the old
 /// process to quit. On Windows a running exe can be renamed, so the old file
-/// becomes `<exe>.old` and the new one takes its place.
-fn apply_update(bytes: &[u8], hwnd: isize) -> bool {
+/// becomes `<exe>.old` and the new one takes its place. When given the setup
+/// exe, the installed uninstaller and registry version are refreshed too.
+fn apply_update(bytes: &[u8], setup_bytes: Option<&[u8]>, hwnd: isize) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
@@ -254,6 +352,13 @@ fn apply_update(bytes: &[u8], hwnd: isize) -> bool {
         let _ = std::fs::remove_file(&exe);
         let _ = std::fs::rename(&old_path, &exe);
         return false;
+    }
+    if let Some(setup_bytes) = setup_bytes {
+        if refresh_uninstaller(setup_bytes) {
+            trace("update: uninstaller refreshed");
+        } else {
+            trace("update: uninstaller refresh failed");
+        }
     }
     // Post Quit to the controller window; it closes windows and leaves the
     // loop, releasing the single-instance mutex for the new process.
@@ -432,6 +537,28 @@ mod tests {
             asset_url(&json, "v0.2.0").as_deref(),
             Some("https://example.com/clipo.exe")
         );
+    }
+
+    #[test]
+    fn setup_asset_url_picks_the_release_setup() {
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{"tag_name":"v0.2.0","assets":[
+                {"name":"clipo.exe","browser_download_url":"https://example.com/clipo.exe"},
+                {"name":"clipo-setup-0.2.0.exe","browser_download_url":"https://example.com/setup.exe"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            setup_asset_url(&json, "v0.2.0").as_deref(),
+            Some("https://example.com/setup.exe")
+        );
+        let missing: serde_json::Value = serde_json::from_str(
+            r#"{"tag_name":"v0.2.0","assets":[
+                {"name":"clipo.exe","browser_download_url":"https://example.com/clipo.exe"}
+            ]}"#,
+        )
+        .unwrap();
+        assert!(setup_asset_url(&missing, "v0.2.0").is_none());
     }
 
     #[test]

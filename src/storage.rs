@@ -89,8 +89,8 @@ pub struct Settings {
     pub blur_style: BlurStyle,
     /// Strength of the Gaussian blur, 1..=100 (50 keeps the original look).
     pub gaussian_density: u8,
-    /// Delete screenshots clipo saved itself once they are older than
-    /// `retention_days`.
+    /// Delete screenshots and recordings clipo saved itself once they are
+    /// older than `retention_days`.
     pub auto_delete: bool,
     pub retention_days: u32,
 
@@ -168,6 +168,12 @@ impl Settings {
         }
     }
 
+    /// Folder where recordings are written. Recordings always live in
+    /// `Videos\clipo`, separate from the configurable screenshot folder.
+    pub fn recordings_dir(&self) -> PathBuf {
+        default_recordings_dir()
+    }
+
     /// Build a file name from the pattern, e.g. `clipo_2026-12-13_14-05-33.png`.
     fn file_stem(&self, when: chrono_like::Stamp) -> String {
         let mut name = self.filename_pattern.clone();
@@ -184,7 +190,7 @@ impl Settings {
         format!("{}.{}", self.file_stem(when), self.image_format.extension())
     }
 
-    /// Screen recording file name: same pattern and folder, `.mp4` extension.
+    /// Screen recording file name: same pattern, `.mp4` extension.
     pub fn recording_name(&self, when: chrono_like::Stamp) -> String {
         format!("{}.mp4", self.file_stem(when))
     }
@@ -287,6 +293,12 @@ pub fn default_output_dir() -> PathBuf {
     dirs::picture_dir()
         .map(|p| p.join("clipo"))
         .unwrap_or_else(|| config_dir().join("screenshots"))
+}
+
+pub fn default_recordings_dir() -> PathBuf {
+    dirs::video_dir()
+        .map(|p| p.join("clipo"))
+        .unwrap_or_else(|| config_dir().join("recordings"))
 }
 
 fn settings_file() -> PathBuf {

@@ -11,12 +11,19 @@ use std::time::{Duration, SystemTime};
 use crate::{state, storage};
 
 /// Run one cleanup pass. Cheap enough to call at startup and after a capture.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MediaKind {
+    Image,
+    Recording,
+}
+
 pub fn sweep() {
-    let (enabled, days, dir, pattern) = state::with(|s| {
+    let (enabled, days, shots_dir, recordings_dir, pattern) = state::with(|s| {
         (
             s.settings.auto_delete,
             s.settings.retention_days.max(1),
             s.settings.output_dir(),
+            s.settings.recordings_dir(),
             s.settings.filename_pattern.clone(),
         )
     });
@@ -28,24 +35,8 @@ pub fn sweep() {
         return;
     };
 
-    let mut removed = false;
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            if !is_clipo_file(&path, &pattern) {
-                continue;
-            }
-            let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
-                continue;
-            };
-            if modified < cutoff && std::fs::remove_file(&path).is_ok() {
-                removed = true;
-            }
-        }
-    }
+    let removed = sweep_dir(&shots_dir, &pattern, MediaKind::Image, cutoff)
+        | sweep_dir(&recordings_dir, &pattern, MediaKind::Recording, cutoff);
 
     // History should not point at files that are gone (deleted here or by
     // hand), so keep the list honest either way.
@@ -58,16 +49,40 @@ pub fn sweep() {
     });
 }
 
+fn sweep_dir(dir: &Path, pattern: &str, kind: MediaKind, cutoff: SystemTime) -> bool {
+    let mut removed = false;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if !is_clipo_file(&path, pattern, kind) {
+                continue;
+            }
+            let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+                continue;
+            };
+            if modified < cutoff && std::fs::remove_file(&path).is_ok() {
+                removed = true;
+            }
+        }
+    }
+    removed
+}
+
 /// True when `path` looks like a file clipo wrote with `pattern`: the current
-/// name pattern for the stem and one of the image extensions clipo saves.
-fn is_clipo_file(path: &Path, pattern: &str) -> bool {
+/// name pattern for the stem and an extension for the expected media kind.
+fn is_clipo_file(path: &Path, pattern: &str, kind: MediaKind) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
-    if !matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "bmp"
-    ) {
+    let ext = ext.to_ascii_lowercase();
+    let allowed = match kind {
+        MediaKind::Image => matches!(ext.as_str(), "png" | "jpg" | "jpeg"),
+        MediaKind::Recording => ext == "mp4",
+    };
+    if !allowed {
         return false;
     }
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
@@ -138,5 +153,18 @@ mod tests {
         assert!(!m("clipo_{date}_{time}", "notes_2026-12-15_18-06-42"));
         assert!(!m("{date}_{time}", "26-12-15_18-06-42"));
         assert!(!m("clipo_{date}_{time}", "clipo_2026-12-15_18-06-42_extra"));
+    }
+
+    #[test]
+    fn separates_image_and_recording_files() {
+        let pattern = "clipo_{date}_{time}";
+        let img = Path::new("clipo_2026-12-15_18-06-42.png");
+        let vid = Path::new("clipo_2026-12-15_18-06-42.mp4");
+        let other = Path::new("clipo_2026-12-15_18-06-42.mkv");
+        assert!(is_clipo_file(img, pattern, MediaKind::Image));
+        assert!(!is_clipo_file(img, pattern, MediaKind::Recording));
+        assert!(is_clipo_file(vid, pattern, MediaKind::Recording));
+        assert!(!is_clipo_file(vid, pattern, MediaKind::Image));
+        assert!(!is_clipo_file(other, pattern, MediaKind::Recording));
     }
 }

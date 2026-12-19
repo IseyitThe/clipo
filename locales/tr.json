@@ -101,7 +101,7 @@
   "settings.show_toast": "Bildirim göster",
   "settings.history_limit": "Geçmiş sınırı",
   "settings.history_limit.hint": "Geçmişte kalacak görüntü sayısı",
-  "settings.auto_delete": "Eski ekran görüntülerini otomatik sil",
+  "settings.auto_delete": "Eski yakalamaları otomatik sil",
   "settings.retention": "Silme süresi",
   "settings.retention.days": "{n} gün",
   "settings.retention.one": "1 gün",

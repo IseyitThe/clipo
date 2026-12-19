@@ -355,9 +355,6 @@ impl Panel {
             let _ = SetWindowPos(hwnd, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
         }
 
-        crate::controller::trace(&format!(
-            "panel {width}x{height} at {x},{y} scale {scale}"
-        ));
         let mut renderer = unsafe { Renderer::new(hwnd)? };
         renderer.set_dpi(scale * 96.0);
         renderer.resize(width as u32, height as u32);
@@ -1440,19 +1437,19 @@ fn draw_settings(
 
     // -- output -------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.output"));
-    let output_rows: Vec<f32> = if settings.save_to_file {
+    let mut output_rows: Vec<f32> = if settings.save_to_file {
         let mut rows = vec![54.0, 54.0, 62.0, 80.0, 54.0];
         if settings.image_format == ImageFormat::Jpeg {
             rows.push(44.0);
-        }
-        rows.push(54.0);
-        if settings.auto_delete {
-            rows.push(54.0);
         }
         rows
     } else {
         vec![54.0, 54.0]
     };
+    output_rows.push(54.0);
+    if settings.auto_delete {
+        output_rows.push(54.0);
+    }
     col = card(ui, content, y, &output_rows);
     let mut ry = col.top;
 
@@ -1572,42 +1569,42 @@ fn draw_settings(
             );
             ry += 44.0;
         }
+    }
 
-        // Auto retention: old saves of our own get removed.
+    // Auto retention: old screenshots and recordings clipo saved get removed.
+    let row = Rect::new(col.left, ry, col.width(), 54.0);
+    setting_row(
+        ui,
+        row,
+        &i18n::t("settings.auto_delete"),
+        None,
+        settings.auto_delete,
+    );
+    ui.toggle(
+        Hit::ToggleAutoDelete,
+        "h.autodelete",
+        "v.autodelete",
+        Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
+        settings.auto_delete,
+    );
+    ry += 54.0;
+
+    if settings.auto_delete {
         let row = Rect::new(col.left, ry, col.width(), 54.0);
-        setting_row(
+        setting_row(ui, row, &i18n::t("settings.retention"), None, false);
+        let days = settings.retention_days;
+        let label = if days == 1 {
+            i18n::t("settings.retention.one")
+        } else {
+            i18n::t("settings.retention.days").replace("{n}", &days.to_string())
+        };
+        stepper(
             ui,
-            row,
-            &i18n::t("settings.auto_delete"),
-            None,
-            settings.auto_delete,
+            (Hit::RetMinus, "s.ret.minus"),
+            (Hit::RetPlus, "s.ret.plus"),
+            Rect::new(row.right - 142.0, row.top + 13.0, 142.0, 28.0),
+            &label,
         );
-        ui.toggle(
-            Hit::ToggleAutoDelete,
-            "h.autodelete",
-            "v.autodelete",
-            Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
-            settings.auto_delete,
-        );
-        ry += 54.0;
-
-        if settings.auto_delete {
-            let row = Rect::new(col.left, ry, col.width(), 54.0);
-            setting_row(ui, row, &i18n::t("settings.retention"), None, false);
-            let days = settings.retention_days;
-            let label = if days == 1 {
-                i18n::t("settings.retention.one")
-            } else {
-                i18n::t("settings.retention.days").replace("{n}", &days.to_string())
-            };
-            stepper(
-                ui,
-                (Hit::RetMinus, "s.ret.minus"),
-                (Hit::RetPlus, "s.ret.plus"),
-                Rect::new(row.right - 142.0, row.top + 13.0, 142.0, 28.0),
-                &label,
-            );
-        }
     }
 
     y = col.bottom + 18.0;

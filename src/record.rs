@@ -881,7 +881,7 @@ fn begin_recording() {
     };
     let settings = state::with(|s| s.settings.clone());
     let stamp = storage::chrono_like::Stamp::now();
-    let path = settings.output_dir().join(settings.recording_name(stamp));
+    let path = settings.recordings_dir().join(settings.recording_name(stamp));
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = Arc::clone(&stop);
     let worker_path = path.clone();

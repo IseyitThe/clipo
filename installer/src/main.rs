@@ -24,7 +24,8 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    IPersistFile,
 };
 use windows::Win32::System::LibraryLoader::{
     BeginUpdateResourceW, EndUpdateResourceW, GetModuleHandleW, UpdateResourceW,
@@ -33,7 +34,10 @@ use windows::Win32::System::Registry::*;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{
+    FOLDERID_Pictures, FOLDERID_Videos, IShellLinkW, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath,
+    ShellLink,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::core::{HSTRING, Interface, PCWSTR, w};
@@ -160,6 +164,11 @@ fn main() {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let args: Vec<String> = std::env::args().collect();
+    // Silent mode used by the app's self-updater: refresh only the
+    // uninstaller copy and its Apps & features entry, then exit.
+    if args.iter().any(|a| a == "--update-uninstaller") {
+        std::process::exit(if update_uninstaller_only() { 0 } else { 1 });
+    }
     // Optional override for screenshots and testing: --lang en | --lang tr.
     if let Some(lang) = args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1)) {
         FORCE_TR.with(|c| c.set(Some(lang.eq_ignore_ascii_case("tr"))));
@@ -361,11 +370,34 @@ fn settings_dir() -> PathBuf {
     app_data().join("clipo")
 }
 
+fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+    unsafe {
+        let path = SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None).ok()?;
+        let text = path.to_string().ok()?;
+        CoTaskMemFree(Some(path.0 as *const core::ffi::c_void));
+        Some(PathBuf::from(text))
+    }
+}
+
 fn default_screenshots_dir() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
+    known_folder(&FOLDERID_Pictures)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .map(|p| p.join("Pictures"))
+        })
         .unwrap_or_default()
-        .join("Pictures")
+        .join("clipo")
+}
+
+fn default_videos_dir() -> PathBuf {
+    known_folder(&FOLDERID_Videos)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .map(|p| p.join("Videos"))
+        })
+        .unwrap_or_default()
         .join("clipo")
 }
 
@@ -618,7 +650,18 @@ fn do_uninstall(st: &State) -> Result<(), String> {
     reg_delete_value(RUN_KEY, "clipo");
 
     if st.cb_shots {
-        delete_screenshots(&shots_dir, &pattern);
+        delete_clipo_files(
+            &shots_dir,
+            &pattern,
+            &["png", "jpg", "jpeg"],
+            Some(&default_screenshots_dir()),
+        );
+        delete_clipo_files(
+            &default_videos_dir(),
+            &pattern,
+            &["mp4"],
+            Some(&default_videos_dir()),
+        );
     }
     if st.cb_settings {
         let sd = settings_dir();
@@ -639,8 +682,8 @@ fn do_uninstall(st: &State) -> Result<(), String> {
     Ok(())
 }
 
-/// Delete saved screenshots that match the app's naming pattern.
-fn delete_screenshots(dir: &Path, pattern: &str) {
+/// Delete saved captures that match the app's naming pattern and extension.
+fn delete_clipo_files(dir: &Path, pattern: &str, extensions: &[&str], default_dir: Option<&Path>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -652,10 +695,8 @@ fn delete_screenshots(dir: &Path, pattern: &str) {
         let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
             continue;
         };
-        if !matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "webp" | "bmp"
-        ) {
+        let ext = ext.to_ascii_lowercase();
+        if !extensions.iter().any(|allowed| *allowed == ext) {
             continue;
         }
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
@@ -665,9 +706,65 @@ fn delete_screenshots(dir: &Path, pattern: &str) {
     }
     // Only remove the folder itself when it is clipo's own default folder and
     // it is now empty.
-    if dir == default_screenshots_dir() {
+    if default_dir.is_some_and(|d| d == dir) {
         let _ = std::fs::remove_dir(dir);
     }
+}
+
+/// Copy this setup binary beside the installed app as `uninstall.exe`, give
+/// it the bin icon and refresh the Apps & features version. Used by the
+/// app's silent updater so the uninstaller matches the new version.
+fn update_uninstaller_only() -> bool {
+    let dir = install_dir();
+    let exe = dir.join("clipo.exe");
+    if !exe.exists() {
+        return false;
+    }
+    let Ok(current) = std::env::current_exe() else {
+        return false;
+    };
+    let uninstall = dir.join("uninstall.exe");
+    let temp = dir.join("uninstall.exe.new");
+    let _ = std::fs::remove_file(&temp);
+    if std::fs::copy(&current, &temp).is_err() {
+        return false;
+    }
+    if !replace_icon_resource(&temp) {
+        let _ = std::fs::remove_file(&temp);
+        return false;
+    }
+    if std::fs::rename(&temp, &uninstall).is_err() {
+        let old = dir.join("uninstall.exe.old");
+        let _ = std::fs::remove_file(&old);
+        if std::fs::rename(&uninstall, &old).is_err() {
+            let _ = std::fs::remove_file(&temp);
+            return false;
+        }
+        if std::fs::rename(&temp, &uninstall).is_err() {
+            let _ = std::fs::rename(&old, &uninstall);
+            let _ = std::fs::remove_file(&temp);
+            return false;
+        }
+        let _ = std::fs::remove_file(&old);
+    }
+    reg_set_string(UNINSTALL_KEY, "DisplayName", "clipo");
+    reg_set_string(UNINSTALL_KEY, "DisplayVersion", VERSION);
+    reg_set_string(UNINSTALL_KEY, "Publisher", "Alper");
+    reg_set_string(UNINSTALL_KEY, "InstallLocation", &dir.to_string_lossy());
+    reg_set_string(UNINSTALL_KEY, "DisplayIcon", &format!("{},0", exe.display()));
+    reg_set_string(
+        UNINSTALL_KEY,
+        "UninstallString",
+        &format!("\"{}\"", uninstall.display()),
+    );
+    reg_set_dword(UNINSTALL_KEY, "NoModify", 1);
+    reg_set_dword(UNINSTALL_KEY, "NoRepair", 1);
+    reg_set_dword(
+        UNINSTALL_KEY,
+        "EstimatedSize",
+        ((CLIPO_EXE.len() as u64) / 1024).max(1) as u32,
+    );
+    true
 }
 
 /// Match a file stem against the name pattern: `{date}`, `{time}` and
@@ -1541,14 +1638,17 @@ fn draw_uninstall_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32,
         28.0,
         172.0,
         st.cb_shots,
-        &t("Delete my screenshots", "Ekran görüntülerimi sil"),
+        &t(
+            "Delete my screenshots and recordings",
+            "Ekran görüntülerimi ve videolarımı sil",
+        ),
     );
     unsafe {
         draw_text(
             dc,
             &t(
-                "Only images clipo saved in your screenshots folder.",
-                "Yalnızca clipo'nun ekran görüntüleri klasörüne kaydettiği görseller.",
+                "Only files clipo saved in your screenshots and videos folders.",
+                "Yalnızca clipo'nun ekran görüntülerini ve videolarını kaydettiği dosyalar.",
             ),
             rect(s, 58.0, 198.0, width_dip - 90.0, 18.0),
             f.small,
@@ -2099,6 +2199,24 @@ mod tests {
         assert!(stem_matches("Screenshot {date} {time}", "Screenshot 2026-12-15 18-06-42"));
         assert!(!stem_matches("clipo_{date}_{time}", "holiday"));
         assert!(!stem_matches("{date}_{time}", "26-12-15_18-06-42"));
+    }
+
+    #[test]
+    fn delete_clipo_files_only_removes_matching_extension() {
+        let dir = std::env::temp_dir().join(format!("clipo-delete-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keep = ["holiday.mp4", "clipo_2026-12-15_18-06-42.png"];
+        let gone = ["clipo_2026-12-15_18-06-42.mp4"];
+        for name in keep.iter().chain(gone.iter()) {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        delete_clipo_files(&dir, "clipo_{date}_{time}", &["mp4"], None);
+        assert!(!dir.join(gone[0]).exists());
+        for name in keep {
+            assert!(dir.join(name).exists(), "{name} should stay");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

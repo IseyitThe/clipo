@@ -65,13 +65,6 @@ pub fn save(
     std::fs::write(path, bytes)
 }
 
-pub fn save_png(frame: &Frame, path: &Path) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, png_bytes(frame))
-}
-
 
 #[cfg(test)]
 mod tests {

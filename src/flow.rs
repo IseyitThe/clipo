@@ -15,7 +15,7 @@ pub fn capture_fullscreen() {
     let frame = match capture::capture_monitor(&mon, include_cursor) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("[clipo] capture failed: {e:?}");
+            crate::controller::trace(&format!("flow: capture failed: {e:?}"));
             crate::toast::show(
                 crate::toast::Kind::Error,
                 &i18n::t("toast.capture_failed"),
@@ -52,7 +52,7 @@ pub fn deliver(frame: &Frame, _tag: &str) {
         match clipboard::copy_image(frame) {
             Ok(()) => copied = true,
             Err(e) => {
-                eprintln!("[clipo] clipboard failed: {e:?}");
+                crate::controller::trace(&format!("flow: clipboard failed: {e:?}"));
                 crate::toast::show(crate::toast::Kind::Error, &i18n::t("toast.copy_failed"), None);
             }
         }
@@ -70,7 +70,7 @@ pub fn deliver(frame: &Frame, _tag: &str) {
         match encode::save(frame, &path, format, quality) {
             Ok(()) => {}
             Err(e) => {
-                eprintln!("[clipo] save failed: {e:?}");
+                crate::controller::trace(&format!("flow: save failed: {e:?}"));
                 crate::toast::show(crate::toast::Kind::Error, &i18n::t("toast.save_failed"), None);
             }
         }

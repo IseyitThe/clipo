@@ -101,7 +101,7 @@
   "settings.show_toast": "Show notification",
   "settings.history_limit": "History limit",
   "settings.history_limit.hint": "How many captures stay in history",
-  "settings.auto_delete": "Auto-delete old screenshots",
+  "settings.auto_delete": "Auto-delete old captures",
   "settings.retention": "Delete after",
   "settings.retention.days": "{n} days",
   "settings.retention.one": "1 day",

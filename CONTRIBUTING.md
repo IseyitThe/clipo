@@ -29,8 +29,8 @@ cargo test --release       # unit tests
 powershell -File scripts\build-installer.ps1   # dist\clipo-setup-<version>.exe
 ```
 
-The release build has no console. The debug build keeps one so `eprintln!`
-output is visible.
+The release build has no console; runtime diagnostics go to
+`%TEMP%\clipo-trace.log`.
 
 Dev helpers in `scripts\` launch the build, drive real UI and save screenshots
 into `%TEMP%\clipo-dev`:

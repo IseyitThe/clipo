@@ -5,8 +5,7 @@ use std::mem::size_of;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION,
-    NOTIFYICONDATAW, NOTIFYICON_VERSION_4, NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect,
-    Shell_NotifyIconW,
+    NOTIFYICONDATAW, NOTIFYICON_VERSION_4, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result};
@@ -116,19 +115,6 @@ impl Tray {
     }
 }
 
-/// Where the shell put our icon, in screen coordinates. Used by the dev tests.
-pub fn icon_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
-    let mut id = NOTIFYICONIDENTIFIER {
-        cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
-        hWnd: hwnd,
-        uID: TRAY_ID,
-        ..Default::default()
-    };
-    id.guidItem = windows::core::GUID::zeroed();
-    let rect = unsafe { Shell_NotifyIconGetRect(&id) }.ok()?;
-    Some((rect.left, rect.top, rect.right, rect.bottom))
-}
-
 impl Drop for Tray {
     fn drop(&mut self) {
         unsafe {
@@ -142,81 +128,6 @@ fn set_tooltip(data: &mut NOTIFYICONDATAW, text: &str) {
     let wide: Vec<u16> = text.encode_utf16().take(127).collect();
     data.szTip = [0; 128];
     data.szTip[..wide.len()].copy_from_slice(&wide);
-}
-
-/// Renders the tray icon into a PNG so the actual glyph can be inspected.
-pub fn dump_icon(path: &std::path::Path) -> bool {
-    use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, SelectObject};
-
-    let Ok(icon) = create_icon() else {
-        return false;
-    };
-    const S: u32 = 32;
-    let mut pixels = vec![0u8; (S * S * 4) as usize];
-    for px in pixels.chunks_exact_mut(4) {
-        px[0] = 0x20;
-        px[1] = 0x20;
-        px[2] = 0x20;
-        px[3] = 0xFF;
-    }
-
-    let info = windows::Win32::Graphics::Gdi::BITMAPINFO {
-        bmiHeader: windows::Win32::Graphics::Gdi::BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<windows::Win32::Graphics::Gdi::BITMAPINFOHEADER>() as u32,
-            biWidth: S as i32,
-            biHeight: -(S as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-
-    unsafe {
-        let dc = CreateCompatibleDC(None);
-        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-        let Ok(bitmap) = windows::Win32::Graphics::Gdi::CreateDIBSection(
-            Some(dc),
-            &info,
-            windows::Win32::Graphics::Gdi::DIB_RGB_COLORS,
-            &mut bits,
-            None,
-            0,
-        ) else {
-            let _ = DeleteDC(dc);
-            return false;
-        };
-        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
-        let old = SelectObject(dc, bitmap.into());
-        let drawn = windows::Win32::UI::WindowsAndMessaging::DrawIconEx(
-            dc,
-            0,
-            0,
-            icon,
-            S as i32,
-            S as i32,
-            0,
-            None,
-            windows::Win32::UI::WindowsAndMessaging::DI_NORMAL,
-        )
-        .is_ok();
-        let _ = SelectObject(dc, old);
-        std::ptr::copy_nonoverlapping(bits as *const u8, pixels.as_mut_ptr(), pixels.len());
-        let _ = windows::Win32::Graphics::Gdi::DeleteObject(bitmap.into());
-        let _ = DeleteDC(dc);
-        let _ = DestroyIcon(icon);
-
-        if !drawn {
-            return false;
-        }
-
-        let frame = crate::capture::Frame {
-            width: S,
-            height: S,
-            bgra: pixels,
-        };
-        crate::encode::save_png(&frame, path).is_ok()
-    }
 }
 
 /// The app icon, loaded from the executable's own icon resource, so the tray,

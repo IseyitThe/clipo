@@ -27,7 +27,6 @@ fn forward_to_running_instance(open_settings: bool) -> bool {
             Command::TogglePanel
         };
         command.post(existing);
-        eprintln!("[clipo] forwarded {command:?} to {existing:?}");
         true
     }
 }
@@ -43,13 +42,6 @@ pub fn run() -> Result<()> {
     // A previous update leaves its old exe behind; clean it up now that no
     // one is using it.
     crate::update::clean_leftovers();
-
-    if args.iter().any(|a| a == "--dump-icon") {
-        let path = std::env::temp_dir().join("clipo-icon.png");
-        let ok = crate::tray::dump_icon(&path);
-        eprintln!("[clipo] icon dumped={ok} to {path:?}");
-        return Ok(());
-    }
 
     unsafe {
         // Single instance.
@@ -141,11 +133,6 @@ pub fn run() -> Result<()> {
         // Silent update checks in the background.
         crate::update::start_background(hwnd);
 
-        if args.iter().any(|a| a == "--tray-rect") {
-            let rect = crate::tray::icon_rect(hwnd);
-            eprintln!("[clipo] tray rect {rect:?}");
-        }
-
         if wants_panel {
             Command::TogglePanel.post(hwnd);
         }
@@ -180,11 +167,6 @@ pub fn run() -> Result<()> {
                 }
                 WM_CLIPO => {
                     trace(&format!("cmd {}", msg.wParam.0));
-                    if msg.wParam.0 == 99 {
-                        let rect = crate::tray::icon_rect(hwnd);
-                        trace(&format!("icon rect {rect:?}"));
-                        continue;
-                    }
                     match Command::from_wparam(msg.wParam.0) {
                         Some(Command::ShowTrayMenu) => tray.show_menu(),
                         Some(Command::DisableHotkeys) => hotkeys.unregister_all(hwnd),

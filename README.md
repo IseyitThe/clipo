@@ -24,7 +24,7 @@
 
 - **`F10`** freezes the screen. Drag an area, click a window, or right click for full screen.
 - **Quick editor:** pen, arrow, rectangle, text and blur (pixelate, Gaussian with adjustable density, frosted). Rounded toolbar, movable crop, resize handles.
-- **Output:** clipboard and/or file, PNG or JPEG, recent thumbnails, optional auto-delete of old shots.
+- **Output:** clipboard and/or file, PNG or JPEG, recent thumbnails, optional auto-delete of old screenshots and recordings.
 - **Native and quiet:** Direct2D panel, ~12 MB idle, 0% CPU. English and Turkish.
 - **Simple setup:** small per-user installer, no admin, silent GitHub updates.
 - **Screen recording:** `F9` dims the monitor live and opens a bar to pick microphone and system audio devices (or turn them off), output resolution (720p, 1080p, …) and frame rate (30 or 60 fps), then Start records that monitor to an H.264 + AAC MP4. Enter starts, Esc cancels, F9 stops.
@@ -63,7 +63,8 @@ All global hotkeys can be changed in **Settings → Hotkeys**.
 
 | Thing | Default |
 |---|---|
-| Output folder | `%USERPROFILE%\Pictures\clipo` |
+| Screenshot folder | `%USERPROFILE%\Pictures\clipo` |
+| Recordings folder | `%USERPROFILE%\Videos\clipo` |
 | File name | `clipo_YYYY-MM-DD_HH-MM-SS.png` |
 | Image format | PNG (JPEG quality 92%) |
 | Blur style | Pixelate (also Blur, Frosted; Gaussian density 50%) |
@@ -90,7 +91,7 @@ cargo test --release
 powershell -File scripts\build-installer.ps1       # dist\clipo-setup-<version>.exe
 ```
 
-The installer copies itself as `uninstall.exe`. It removes the app, shortcut, autostart entry and registry entry. Two optional checkboxes (off by default) also delete settings/history and screenshots saved by clipo. Unrelated files are never touched.
+The installer copies itself as `uninstall.exe`. It removes the app, shortcut, autostart entry and registry entry. Two optional checkboxes (off by default) also delete settings/history and screenshots/recordings saved by clipo. Unrelated files are never touched.
 
 Dev helper scripts in `scripts\` launch the release build and take screenshots into `%TEMP%\clipo-dev`: `dev.ps1 -Action panel|settings|fullscreen`, `dev-overlay.ps1`. Generators for fonts (Outfit), icons (Lucide subset), app icon and installer icons are there too; see their header comments.
 
@@ -101,7 +102,7 @@ Dev helper scripts in `scripts\` launch the release build and take screenshots i
 
 One process, one UI thread, one message loop. Overlay, panel, toast and installer are plain Win32 windows on that thread.
 
-- **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops. Recording keeps frames on the GPU (optional shader downscale), feeds the textures straight to a Media Foundation hardware H.264 encoder, and falls back to hardware transforms on CPU frames, then software encoding. WASAPI microphone and system loopback are event-driven, mixed into one stereo AAC track.
+- **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops. Recording keeps frames on the GPU (optional shader downscale), feeds the textures straight to a Media Foundation hardware H.264 encoder, and falls back to hardware transforms on CPU frames, then software encoding. WASAPI microphone and system loopback are event-driven, mixed into one stereo AAC track at the chosen resolution and 30 or 60 fps.
 - **Overlay and quick editor:** Win32 + GDI on an offscreen back buffer, anti-aliased per-pixel strokes.
 - **Panel:** Direct2D DC render target on a per-pixel alpha layered window; DirectWrite text with bundled Outfit.
 - **Toasts and sound:** own layered window; embedded CC0 shutter sound, volume scaled in memory.

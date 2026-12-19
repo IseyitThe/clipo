@@ -31,12 +31,22 @@ and this project follows [Semantic Versioning](https://semver.org).
   mixed into one stereo AAC track at 48 kHz; both switches can be on
   together or turned off for video only. Resolution, frame rate, device
   choices and switches are remembered. The bar is excluded from the capture on Windows 10 2004 and
-  later. Recordings save next to screenshots using the same name pattern
-  and folder, appear in the Recent list with duration and size, and show
-  a toast when saved or if recording or audio fails.
+  later. Recordings save in `Videos\clipo` using the same name pattern,
+  appear in the Recent list with duration and size, and show a toast when
+  saved or if recording or audio fails.
 
 ### Changed
 
+- **Recording folder.** Recordings now save to `%USERPROFILE%\Videos\clipo`
+  instead of the screenshot folder. Auto-delete covers both old screenshots
+  and old MP4 recordings, and its toggle stays visible even when screenshot
+  saving is off. The uninstaller's optional delete step also removes clipo
+  recordings from `Videos\clipo`.
+- **Fuller silent updates.** When the installed app updates itself, it also
+  runs the release's setup asset in silent mode to refresh `uninstall.exe`
+  and the Apps & features version.
+- **Cleanup.** Removed leftover debug hooks, console output, and unused dev
+  scripts.
 - **Recording performance.** Frames stay in GPU memory: Windows Graphics
   Capture feeds a Media Foundation hardware H.264 encoder through
   `IMFSinkWriter` with a Direct3D 11 device manager, and resolution changes
