@@ -16,7 +16,15 @@ use windows::Win32::Graphics::Gdi::{
     HFONT, LOGFONTW, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Media::MediaFoundation::{
+    IMFAttributes, MFCreateAttributes, MFCreateMediaType, MFCreateSourceReaderFromURL, MFStartup,
+    MFMediaType_Video, MFVideoFormat_RGB32, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE,
+    MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR,
+    MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM, MFSTARTUP_LITE,
+    MF_VERSION,
+};
 use windows::core::{HSTRING, Interface, Result};
+use std::sync::OnceLock;
 
 use crate::theme::Rgba;
 
@@ -197,6 +205,131 @@ pub struct Renderer {
 /// Key for the text caches: the string, font, and the box or width it is laid
 /// out in. Floats are kept as bits so the key can be hashed.
 type TextKey = (String, &'static str, u32, bool, bool, u32, u32);
+
+
+/// Decode the first video frame of an MP4 into top-down RGBA pixels for the
+/// history thumbnail. Uses Media Foundation's source reader so codecs stay
+/// the system's own.
+fn video_thumbnail_pixels(path: &str) -> Option<(u32, u32, Vec<u8>)> {
+    match video_thumbnail_inner(path) {
+        Ok(pixels) => pixels,
+        Err(error) => {
+            crate::controller::trace(&format!("video thumbnail failed for {path}: {error}"));
+            None
+        }
+    }
+}
+
+fn video_thumbnail_inner(path: &str) -> std::result::Result<Option<(u32, u32, Vec<u8>)>, String> {
+    static MF_READY: OnceLock<bool> = OnceLock::new();
+    let ready = *MF_READY.get_or_init(|| unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE).is_ok() });
+    if !ready {
+        return Err("MFStartup failed".into());
+    }
+    unsafe {
+        let wide = HSTRING::from(path);
+        let mut attributes: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attributes, 1).map_err(|e| format!("attributes: {e:?}"))?;
+        let attributes = attributes.ok_or("no attributes")?;
+        attributes
+            .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
+            .map_err(|e| format!("enable processing: {e:?}"))?;
+        let reader = MFCreateSourceReaderFromURL(&wide, &attributes)
+            .map_err(|e| format!("source reader: {e:?}"))?;
+        let media_type = MFCreateMediaType().map_err(|e| format!("media type: {e:?}"))?;
+        media_type
+            .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+            .map_err(|e| format!("major: {e:?}"))?;
+        media_type
+            .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+            .map_err(|e| format!("subtype: {e:?}"))?;
+        let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        reader
+            .SetCurrentMediaType(stream, None, &media_type)
+            .map_err(|e| format!("set output type: {e:?}"))?;
+
+        let mut sample: Option<windows::Win32::Media::MediaFoundation::IMFSample> = None;
+        for _ in 0..16 {
+            let mut actual = 0u32;
+            let mut flags = 0u32;
+            let mut timestamp = 0i64;
+            sample = None;
+            reader
+                .ReadSample(
+                    stream,
+                    0,
+                    Some(&mut actual),
+                    Some(&mut flags),
+                    Some(&mut timestamp),
+                    Some(&mut sample),
+                )
+                .map_err(|e| format!("read sample: {e:?}"))?;
+            if sample.is_some() {
+                break;
+            }
+            if flags & ((MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0) as u32) != 0 {
+                break;
+            }
+        }
+        let sample = match sample {
+            Some(sample) => sample,
+            None => return Ok(None),
+        };
+        let media = reader
+            .GetCurrentMediaType(stream)
+            .map_err(|e| format!("current type: {e:?}"))?;
+        let frame_size = media
+            .GetUINT64(&MF_MT_FRAME_SIZE)
+            .map_err(|e| format!("frame size: {e:?}"))?;
+        let width = (frame_size >> 32) as u32;
+        let height = (frame_size & 0xFFFF_FFFF) as u32;
+        if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
+            return Err(format!("bad frame size {width}x{height}"));
+        }
+        let row_bytes = width as usize * 4;
+        let stride = media
+            .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+            .map(|v| v as i32)
+            .unwrap_or(-(row_bytes as i32));
+        let abs_stride = stride.unsigned_abs() as usize;
+        if abs_stride < row_bytes {
+            return Err(format!("stride {stride} smaller than row {row_bytes}"));
+        }
+        let buffer = sample
+            .ConvertToContiguousBuffer()
+            .map_err(|e| format!("contiguous buffer: {e:?}"))?;
+        let mut data: *mut u8 = std::ptr::null_mut();
+        let mut length = 0u32;
+        buffer
+            .Lock(&mut data, None, Some(&mut length))
+            .map_err(|e| format!("lock: {e:?}"))?;
+        if data.is_null() || (length as usize) < abs_stride * height as usize {
+            let _ = buffer.Unlock();
+            return Err(format!(
+                "buffer too small ({length} bytes, need {})",
+                abs_stride * height as usize
+            ));
+        }
+        let mut rgba = vec![0u8; row_bytes * height as usize];
+        for y in 0..height as usize {
+            let src_y = if stride >= 0 {
+                y
+            } else {
+                height as usize - 1 - y
+            };
+            let row = std::slice::from_raw_parts(data.add(src_y * abs_stride), row_bytes);
+            let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
+            for x in 0..width as usize {
+                dst[x * 4] = row[x * 4 + 2];
+                dst[x * 4 + 1] = row[x * 4 + 1];
+                dst[x * 4 + 2] = row[x * 4];
+                dst[x * 4 + 3] = 255;
+            }
+        }
+        let _ = buffer.Unlock();
+        Ok(Some((width, height, rgba)))
+    }
+}
 
 impl Renderer {
     pub unsafe fn new(hwnd: HWND) -> Result<Self> {
@@ -785,8 +918,9 @@ impl Renderer {
         unsafe { self.target.PopAxisAlignedClip() };
     }
 
-    /// Decode a PNG, box-filter it down to thumbnail size and bake rounded
-    /// corners into the alpha channel, so no layer is needed to clip it.
+    /// Decode a PNG or the first frame of an MP4, box-filter it down to
+    /// thumbnail size and bake rounded corners into the alpha channel, so no
+    /// layer is needed to clip it.
     pub fn load_thumb(
         &self,
         path: &str,
@@ -794,21 +928,31 @@ impl Renderer {
         target_h: u32,
         radius: f32,
     ) -> Option<ID2D1Bitmap> {
-        let file = std::fs::File::open(path).ok()?;
-        let decoder = png::Decoder::new(std::io::BufReader::new(file));
-        let mut reader = decoder.read_info().ok()?;
-        let mut buffer = vec![0u8; reader.output_buffer_size()?];
-        let info = reader.next_frame(&mut buffer).ok()?;
-        let (sw, sh) = (info.width, info.height);
+        let is_mp4 = std::path::Path::new(path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("mp4"));
+        let (sw, sh, buffer, channels): (u32, u32, Vec<u8>, usize) = if is_mp4 {
+            let (w, h, pixels) = video_thumbnail_pixels(path)?;
+            (w, h, pixels, 4)
+        } else {
+            let file = std::fs::File::open(path).ok()?;
+            let decoder = png::Decoder::new(std::io::BufReader::new(file));
+            let mut reader = decoder.read_info().ok()?;
+            let mut buffer = vec![0u8; reader.output_buffer_size()?];
+            let info = reader.next_frame(&mut buffer).ok()?;
+            let channels = match info.color_type {
+                png::ColorType::Rgba => 4usize,
+                png::ColorType::Rgb => 3,
+                _ => return None,
+            };
+            buffer.truncate(info.buffer_size());
+            (info.width, info.height, buffer, channels)
+        };
         if sw == 0 || sh == 0 {
             return None;
         }
-        let channels = match info.color_type {
-            png::ColorType::Rgba => 4usize,
-            png::ColorType::Rgb => 3,
-            _ => return None,
-        };
-        let src = &buffer[..info.buffer_size()];
+        let src = &buffer[..];
 
         // Cover-fit: the largest centred crop with the target aspect ratio.
         let scale = (target_w as f32 / sw as f32).max(target_h as f32 / sh as f32);

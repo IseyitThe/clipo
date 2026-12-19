@@ -37,6 +37,9 @@ and this project follows [Semantic Versioning](https://semver.org).
 
 ### Changed
 
+- **Video thumbnails.** Recent recordings in the panel history now show a
+  thumbnail from the video's first frame (decoded through Media Foundation)
+  instead of an MP4 placeholder.
 - **Recording folder.** Recordings now save to `%USERPROFILE%\Videos\clipo`
   instead of the screenshot folder. Auto-delete covers both old screenshots
   and old MP4 recordings, and its toggle stays visible even when screenshot

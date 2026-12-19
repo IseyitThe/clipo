@@ -476,13 +476,7 @@ impl Panel {
         let thumbs: Vec<Option<ID2D1Bitmap>> = if page == Page::Home {
             history
                 .iter()
-                .map(|(p, _, _, kind, _, _)| {
-                    if *kind == storage::HistoryKind::Screenshot {
-                        self.thumb(p)
-                    } else {
-                        None
-                    }
-                })
+                .map(|(p, _, _, _, _, _)| self.thumb(p))
                 .collect()
         } else {
             Vec::new()
