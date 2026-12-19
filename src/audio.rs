@@ -9,6 +9,7 @@
 use std::ffi::c_void;
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::{
     PropVariantClear, PropVariantToStringAlloc,
@@ -174,8 +175,14 @@ impl Drop for Capture {
 
 /// Open a microphone or speaker-loopback stream in the recorder's common
 /// 48 kHz stereo 16-bit format. An empty or unknown `device_id` uses the
-/// Windows default endpoint for that direction.
-pub fn open_capture(source: Source, device_id: &str) -> Result<Capture, String> {
+/// Windows default endpoint for that direction. Passing an event switches
+/// the stream to event-driven mode (`AUDCLNT_STREAMFLAGS_EVENTCALLBACK`);
+/// without one the caller polls.
+pub fn open_capture(
+    source: Source,
+    device_id: &str,
+    event: Option<HANDLE>,
+) -> Result<Capture, String> {
     unsafe {
         let enumerator = enumerator()?;
         let flow = source.flow();
@@ -205,12 +212,20 @@ pub fn open_capture(source: Source, device_id: &str) -> Result<Capture, String> 
             cbSize: 0,
         };
         let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        if event.is_some() {
+            flags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+        }
         if source == Source::SystemAudio {
             flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
         }
         client
             .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 10_000_000, 0, &format, None)
             .map_err(|e| format!("audio initialize: {e}"))?;
+        if let Some(ev) = event {
+            client
+                .SetEventHandle(ev)
+                .map_err(|e| format!("audio event handle: {e}"))?;
+        }
 
         let capture: IAudioCaptureClient = client
             .GetService()

@@ -35,6 +35,16 @@ and this project follows [Semantic Versioning](https://semver.org).
   and folder, appear in the Recent list with duration and size, and show
   a toast when saved or if recording or audio fails.
 
+### Changed
+
+- **Recording performance.** Frames stay in GPU memory: Windows Graphics
+  Capture feeds a Media Foundation hardware H.264 encoder through
+  `IMFSinkWriter` with a Direct3D 11 device manager, and resolution changes
+  use a small fullscreen shader on the GPU instead of CPU scaling. If the
+  GPU path cannot start it falls back to hardware transforms on CPU frames,
+  then to the software H.264 encoder. WASAPI capture is event-driven rather
+  than polling every few milliseconds, with automatic fallback to polling.
+
 ## [0.1.1] - 2026-12-17
 
 Maintenance release.

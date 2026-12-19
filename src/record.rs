@@ -19,19 +19,32 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    COLORREF, CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
+};
+use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_COMPARISON_NEVER,
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_SAMPLER_DESC,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
+    ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
+    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11VertexShader,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
     ScreenToClient, ValidateRect,
 };
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 use crate::audio::{self, DeviceList, Source, CHANNELS, SAMPLE_RATE};
 use crate::capture::MonitorStream;
@@ -2151,11 +2164,19 @@ struct AudioSet {
     sys_rx: Option<Receiver<Vec<i16>>>,
     mic_pending: VecDeque<i16>,
     sys_pending: VecDeque<i16>,
+    stop_event: Option<HANDLE>,
+    events: Vec<HANDLE>,
 }
 
 impl AudioSet {
     fn start(mic: Option<String>, audio: Option<String>) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
+        // Event handles let the capture threads sleep until the device has
+        // data instead of waking every 4 ms. If an event cannot be created
+        // or the endpoint rejects event mode, the thread reports the error
+        // and retries in polling mode.
+        let stop_event = unsafe { CreateEventW(None, true, false, None) }.ok();
+        let stop_raw = stop_event.map(|h| h.0 as isize).unwrap_or(0);
         let mut set = Self {
             stop: Arc::clone(&stop),
             handles: Vec::new(),
@@ -2163,13 +2184,32 @@ impl AudioSet {
             sys_rx: None,
             mic_pending: VecDeque::new(),
             sys_pending: VecDeque::new(),
+            stop_event,
+            events: Vec::new(),
         };
         if let Some(id) = mic {
             let (tx, rx) = mpsc::channel();
             let (ready_tx, ready_rx) = mpsc::sync_channel(1);
             let thread_stop = Arc::clone(&stop);
+            let event = if stop_event.is_some() {
+                unsafe { CreateEventW(None, false, false, None) }.ok()
+            } else {
+                None
+            };
+            let event_raw = event.map(|h| h.0 as isize).unwrap_or(0);
+            if let Some(ev) = event {
+                set.events.push(ev);
+            }
             let handle = std::thread::spawn(move || {
-                audio_thread(Source::Microphone, id, thread_stop, tx, ready_tx)
+                audio_thread(
+                    Source::Microphone,
+                    id,
+                    thread_stop,
+                    tx,
+                    ready_tx,
+                    event_raw,
+                    stop_raw,
+                )
             });
             set.mic_rx = Some(rx);
             set.handles.push(handle);
@@ -2181,8 +2221,25 @@ impl AudioSet {
             let (tx, rx) = mpsc::channel();
             let (ready_tx, ready_rx) = mpsc::sync_channel(1);
             let thread_stop = Arc::clone(&stop);
+            let event = if stop_event.is_some() {
+                unsafe { CreateEventW(None, false, false, None) }.ok()
+            } else {
+                None
+            };
+            let event_raw = event.map(|h| h.0 as isize).unwrap_or(0);
+            if let Some(ev) = event {
+                set.events.push(ev);
+            }
             let handle = std::thread::spawn(move || {
-                audio_thread(Source::SystemAudio, id, thread_stop, tx, ready_tx)
+                audio_thread(
+                    Source::SystemAudio,
+                    id,
+                    thread_stop,
+                    tx,
+                    ready_tx,
+                    event_raw,
+                    stop_raw,
+                )
             });
             set.sys_rx = Some(rx);
             set.handles.push(handle);
@@ -2210,10 +2267,25 @@ impl AudioSet {
 impl Drop for AudioSet {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(ev) = self.stop_event {
+            unsafe {
+                let _ = SetEvent(ev);
+            }
+        }
         self.mic_rx.take();
         self.sys_rx.take();
         for handle in self.handles.drain(..) {
             let _ = handle.join();
+        }
+        for event in self.events.drain(..) {
+            unsafe {
+                let _ = CloseHandle(event);
+            }
+        }
+        if let Some(ev) = self.stop_event.take() {
+            unsafe {
+                let _ = CloseHandle(ev);
+            }
         }
     }
 }
@@ -2240,16 +2312,43 @@ fn audio_thread(
     stop: Arc<AtomicBool>,
     tx: Sender<Vec<i16>>,
     ready: SyncSender<Result<(), String>>,
+    event_raw: isize,
+    stop_raw: isize,
 ) {
     let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let mut capture = match audio::open_capture(source, &device_id) {
-        Ok(capture) => capture,
-        Err(error) => {
-            let _ = ready.send(Err(error));
-            if initialized {
-                unsafe { CoUninitialize() };
+    let audio_event = (event_raw != 0).then(|| HANDLE(event_raw as *mut core::ffi::c_void));
+    let stop_event = (stop_raw != 0).then(|| HANDLE(stop_raw as *mut core::ffi::c_void));
+    let mut event_mode = audio_event.is_some();
+    let mut capture = if let Some(event) = audio_event {
+        match audio::open_capture(source, &device_id, Some(event)) {
+            Ok(capture) => capture,
+            Err(error) => {
+                crate::controller::trace(&format!(
+                    "record: audio event mode failed ({error}); polling instead"
+                ));
+                event_mode = false;
+                match audio::open_capture(source, &device_id, None) {
+                    Ok(capture) => capture,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        if initialized {
+                            unsafe { CoUninitialize() };
+                        }
+                        return;
+                    }
+                }
             }
-            return;
+        }
+    } else {
+        match audio::open_capture(source, &device_id, None) {
+            Ok(capture) => capture,
+            Err(error) => {
+                let _ = ready.send(Err(error));
+                if initialized {
+                    unsafe { CoUninitialize() };
+                }
+                return;
+            }
         }
     };
     if ready.send(Ok(())).is_err() {
@@ -2261,20 +2360,41 @@ fn audio_thread(
         return;
     }
     let mut buffer = Vec::new();
-    while !stop.load(Ordering::Relaxed) {
-        buffer.clear();
-        match capture.read(&mut buffer) {
-            Ok(()) => {
-                if !buffer.is_empty() && tx.send(std::mem::take(&mut buffer)).is_err() {
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let mut read_now = !event_mode;
+        if event_mode {
+            if let (Some(ev), Some(stop_ev)) = (audio_event, stop_event) {
+                let wait = unsafe { WaitForMultipleObjects(&[ev, stop_ev], false, 100) };
+                let code = wait.0;
+                if code == WAIT_OBJECT_0.0 {
+                    read_now = true;
+                } else if code == WAIT_OBJECT_0.0 + 1 {
+                    break;
+                }
+            } else {
+                read_now = true;
+            }
+        }
+        if read_now {
+            buffer.clear();
+            match capture.read(&mut buffer) {
+                Ok(()) => {
+                    if !buffer.is_empty() && tx.send(std::mem::take(&mut buffer)).is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    crate::controller::trace(&format!("record: audio read failed: {error}"));
                     break;
                 }
             }
-            Err(error) => {
-                crate::controller::trace(&format!("record: audio read failed: {error}"));
-                break;
-            }
         }
-        std::thread::sleep(Duration::from_millis(4));
+        if !event_mode {
+            std::thread::sleep(Duration::from_millis(4));
+        }
     }
     capture.stop();
     drop(capture);
@@ -2318,6 +2438,26 @@ fn worker(
     }
 }
 
+enum AttemptErr {
+    /// Path unavailable before any frame was written; try the next one.
+    Fallback(String),
+    /// Recording cannot continue on this path.
+    Fatal(String),
+}
+
+fn target_resolution(width: u32, height: u32, requested_height: u32) -> (u32, u32) {
+    if requested_height > 0 && requested_height < height {
+        let oh = (requested_height & !1).max(2).min(height & !1);
+        let ow = (((width as f64 * oh as f64 / height as f64) / 2.0).round().max(1.0) as u32) * 2;
+        (ow.max(2), oh.max(2))
+    } else {
+        (width, height)
+    }
+}
+
+/// Record the monitor, preferring the zero-copy GPU pipeline. If that path
+/// cannot start, retry with hardware Media Foundation transforms on CPU
+/// frames, then with the pure software encoder.
 fn run_recording(
     path: &std::path::Path,
     hmon: isize,
@@ -2328,28 +2468,500 @@ fn run_recording(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    match run_recording_gpu(path, hmon, include_cursor, audio_cfg, stop) {
+        Ok(info) => return Ok(info),
+        Err(AttemptErr::Fatal(error)) => return Err(error),
+        Err(AttemptErr::Fallback(reason)) => {
+            crate::controller::trace(&format!(
+                "record: gpu path unavailable ({reason}); trying cpu hardware"
+            ));
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    match run_recording_cpu(path, hmon, include_cursor, audio_cfg, stop, true) {
+        Ok(info) => Ok(info),
+        Err(AttemptErr::Fatal(error)) => Err(error),
+        Err(AttemptErr::Fallback(reason)) => {
+            crate::controller::trace(&format!(
+                "record: cpu hardware unavailable ({reason}); trying software"
+            ));
+            let _ = std::fs::remove_file(path);
+            match run_recording_cpu(path, hmon, include_cursor, audio_cfg, stop, false) {
+                Ok(info) => Ok(info),
+                Err(AttemptErr::Fallback(error)) | Err(AttemptErr::Fatal(error)) => Err(error),
+            }
+        }
+    }
+}
+
+const SCALE_VS: &[u8] = include_bytes!("../assets/shaders/scale_vs.cso");
+const SCALE_PS: &[u8] = include_bytes!("../assets/shaders/scale_ps.cso");
+const GPU_RING: usize = 4;
+
+fn create_gpu_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<ID3D11Texture2D, String> {
+    unsafe {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        device
+            .CreateTexture2D(&desc, None, Some(&mut texture))
+            .map_err(|e| format!("gpu texture: {e:?}"))?;
+        texture.ok_or_else(|| "gpu texture not created".to_string())
+    }
+}
+
+/// Fullscreen-triangle shader that bilinearly scales a capture texture into
+/// the encoder's input ring on the GPU.
+struct GpuScaler {
+    context: ID3D11DeviceContext,
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    sampler: ID3D11SamplerState,
+    srv: ID3D11ShaderResourceView,
+    rtv: Vec<ID3D11RenderTargetView>,
+    out_w: u32,
+    out_h: u32,
+}
+
+impl GpuScaler {
+    fn new(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        source: &ID3D11Texture2D,
+        targets: &[ID3D11Texture2D],
+        out_w: u32,
+        out_h: u32,
+    ) -> Result<Self, String> {
+        unsafe {
+            let mut vs: Option<ID3D11VertexShader> = None;
+            device
+                .CreateVertexShader(SCALE_VS, None, Some(&mut vs))
+                .map_err(|e| format!("scale vertex shader: {e:?}"))?;
+            let mut ps: Option<ID3D11PixelShader> = None;
+            device
+                .CreatePixelShader(SCALE_PS, None, Some(&mut ps))
+                .map_err(|e| format!("scale pixel shader: {e:?}"))?;
+            let sampler_desc = D3D11_SAMPLER_DESC {
+                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+                AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+                MipLODBias: 0.0,
+                MaxAnisotropy: 1,
+                ComparisonFunc: D3D11_COMPARISON_NEVER,
+                BorderColor: [0.0; 4],
+                MinLOD: 0.0,
+                MaxLOD: D3D11_FLOAT32_MAX,
+            };
+            let mut sampler: Option<ID3D11SamplerState> = None;
+            device
+                .CreateSamplerState(&sampler_desc, Some(&mut sampler))
+                .map_err(|e| format!("scale sampler: {e:?}"))?;
+            let mut srv: Option<ID3D11ShaderResourceView> = None;
+            device
+                .CreateShaderResourceView(source, None, Some(&mut srv))
+                .map_err(|e| format!("scale source view: {e:?}"))?;
+            let mut rtv = Vec::with_capacity(targets.len());
+            for target in targets {
+                let mut view: Option<ID3D11RenderTargetView> = None;
+                device
+                    .CreateRenderTargetView(target, None, Some(&mut view))
+                    .map_err(|e| format!("scale target view: {e:?}"))?;
+                rtv.push(view.ok_or_else(|| "scale target view missing".to_string())?);
+            }
+            Ok(Self {
+                context: context.clone(),
+                vs: vs.ok_or_else(|| "scale vertex shader missing".to_string())?,
+                ps: ps.ok_or_else(|| "scale pixel shader missing".to_string())?,
+                sampler: sampler.ok_or_else(|| "scale sampler missing".to_string())?,
+                srv: srv.ok_or_else(|| "scale source view missing".to_string())?,
+                rtv,
+                out_w,
+                out_h,
+            })
+        }
+    }
+
+    fn render(&self, slot: usize) {
+        unsafe {
+            let target = [Some(self.rtv[slot].clone())];
+            self.context
+                .OMSetRenderTargets(Some(&target), None::<&ID3D11DepthStencilView>);
+            let viewport = D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: self.out_w as f32,
+                Height: self.out_h as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+            self.context.RSSetViewports(Some(&[viewport]));
+            self.context.VSSetShader(&self.vs, None);
+            self.context.PSSetShader(&self.ps, None);
+            let srv = [Some(self.srv.clone())];
+            self.context.PSSetShaderResources(0, Some(&srv));
+            let sampler = [Some(self.sampler.clone())];
+            self.context.PSSetSamplers(0, Some(&sampler));
+            self.context
+                .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.context.Draw(3, 0);
+            let none_srv: [Option<ID3D11ShaderResourceView>; 1] = [None];
+            self.context.PSSetShaderResources(0, Some(&none_srv));
+            let none_rt: [Option<ID3D11RenderTargetView>; 1] = [None];
+            self.context
+                .OMSetRenderTargets(Some(&none_rt), None::<&ID3D11DepthStencilView>);
+        }
+    }
+}
+
+/// A GPU sink writer that takes Direct3D textures straight from the capture
+/// ring, so video frames never make a round trip through CPU memory.
+struct MfGpuSink {
+    writer: IMFSinkWriter,
+    stream_index: u32,
+    audio: Option<AudioStream>,
+}
+
+impl MfGpuSink {
+    fn new(
+        path: &std::path::Path,
+        attributes: &IMFAttributes,
+        width: u32,
+        height: u32,
+        with_audio: bool,
+        fps: u32,
+    ) -> Result<Self, String> {
+        unsafe {
+            let wide = HSTRING::from(path.to_string_lossy().to_string());
+            let writer =
+                MFCreateSinkWriterFromURL(&wide, None::<&IMFByteStream>, Some(attributes))
+                    .map_err(|e| format!("gpu sink writer: {e:?}"))?;
+            let (stream_index, audio_parts) =
+                setup_sink_streams(&writer, width, height, with_audio, fps)?;
+            writer
+                .BeginWriting()
+                .map_err(|e| format!("gpu begin writing: {e:?}"))?;
+            let audio = audio_parts.map(|(index, sample, buffer)| AudioStream {
+                index,
+                sample,
+                buffer,
+                frames_written: 0,
+            });
+            Ok(Self {
+                writer,
+                stream_index,
+                audio,
+            })
+        }
+    }
+
+    fn write_gpu_frame(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        timestamp: i64,
+        duration: i64,
+    ) -> Result<(), String> {
+        unsafe {
+            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)
+                .map_err(|e| format!("gpu surface buffer: {e:?}"))?;
+            let linear: IMF2DBuffer = buffer
+                .cast()
+                .map_err(|e| format!("gpu 2d buffer: {e:?}"))?;
+            let length = linear
+                .GetContiguousLength()
+                .map_err(|e| format!("gpu buffer length: {e:?}"))?;
+            buffer
+                .SetCurrentLength(length)
+                .map_err(|e| format!("gpu buffer set length: {e:?}"))?;
+            let sample = MFCreateSample().map_err(|e| format!("gpu sample: {e:?}"))?;
+            sample
+                .AddBuffer(&buffer)
+                .map_err(|e| format!("gpu sample add buffer: {e:?}"))?;
+            sample
+                .SetSampleTime(timestamp)
+                .map_err(|e| format!("gpu sample time: {e:?}"))?;
+            sample
+                .SetSampleDuration(duration)
+                .map_err(|e| format!("gpu sample duration: {e:?}"))?;
+            self.writer
+                .WriteSample(self.stream_index, &sample)
+                .map_err(|e| format!("gpu write sample: {e:?}"))?;
+        }
+        Ok(())
+    }
+
+    fn write_audio(&mut self, pcm: &[i16]) -> Result<(), String> {
+        unsafe { write_audio_to(&self.writer, &mut self.audio, pcm) }
+    }
+
+    fn finalize(&self) -> Result<(), String> {
+        unsafe { self.writer.Finalize() }.map_err(|e| format!("finalize: {e:?}"))
+    }
+}
+
+fn run_recording_gpu(
+    path: &std::path::Path,
+    hmon: isize,
+    include_cursor: bool,
+    audio_cfg: &AudioConfig,
+    stop: &Arc<AtomicBool>,
+) -> Result<RecInfo, AttemptErr> {
     let hmon = windows::Win32::Graphics::Gdi::HMONITOR(hmon as *mut core::ffi::c_void);
     let mut stream = MonitorStream::open_hmon(hmon, include_cursor).map_err(|e| {
         crate::controller::trace(&format!("record: capture open failed: {e:?}"));
-        "Could not open screen capture".to_string()
+        AttemptErr::Fatal("Could not open screen capture".to_string())
+    })?;
+    let (width, height) = stream.dimensions();
+    if width == 0 || height == 0 {
+        return Err(AttemptErr::Fallback("capture has no size".into()));
+    }
+    let fps = effective_fps(audio_cfg.fps);
+    let fps64 = fps as u64;
+    let frames_per_tick = (SAMPLE_RATE / fps) as usize;
+    let frame_ns = 1_000_000_000 / fps64;
+    let video_timestamp = |index: i64| index * 10_000_000 / fps as i64;
+    let (out_w, out_h) = target_resolution(width, height, audio_cfg.height);
+    let scale_needed = out_w != width || out_h != height;
+
+    let (device, context) = stream
+        .d3d()
+        .map_err(|e| AttemptErr::Fallback(format!("d3d context: {e:?}")))?;
+    let mut token = 0u32;
+    let mut manager: Option<IMFDXGIDeviceManager> = None;
+    unsafe {
+        MFCreateDXGIDeviceManager(&mut token, &mut manager)
+            .map_err(|e| AttemptErr::Fallback(format!("gpu device manager: {e:?}")))?;
+    }
+    let manager = manager.ok_or_else(|| AttemptErr::Fallback("no gpu device manager".into()))?;
+    unsafe {
+        manager
+            .ResetDevice(&device, token)
+            .map_err(|e| AttemptErr::Fallback(format!("gpu reset device: {e:?}")))?;
+    }
+
+    let mut ring = Vec::with_capacity(GPU_RING);
+    for _ in 0..GPU_RING {
+        ring.push(
+            create_gpu_texture(&device, out_w, out_h)
+                .map_err(AttemptErr::Fallback)?,
+        );
+    }
+    let (source_texture, scaler) = if scale_needed {
+        let source = create_gpu_texture(&device, width, height).map_err(AttemptErr::Fallback)?;
+        let scaler = GpuScaler::new(&device, &context, &source, &ring, out_w, out_h)
+            .map_err(AttemptErr::Fallback)?;
+        (Some(source), Some(scaler))
+    } else {
+        (None, None)
+    };
+
+    let attributes = unsafe { sink_attributes(Some(&manager)) }.map_err(AttemptErr::Fallback)?;
+    let with_audio = audio_cfg.mic || audio_cfg.audio;
+    let mut sink = MfGpuSink::new(path, &attributes, out_w, out_h, with_audio, fps).map_err(
+        |error| {
+            if error.starts_with("audio") {
+                AttemptErr::Fatal(error)
+            } else {
+                AttemptErr::Fallback(error)
+            }
+        },
+    )?;
+    let mut audio = if with_audio {
+        Some(
+            AudioSet::start(
+                audio_cfg.mic.then(|| audio_cfg.mic_device.clone()),
+                audio_cfg.audio.then(|| audio_cfg.audio_device.clone()),
+            )
+            .map_err(AttemptErr::Fatal)?,
+        )
+    } else {
+        None
+    };
+
+    // Wait for the first GPU frame, copying it into the first ring texture.
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(AttemptErr::Fatal("Stopped before the first frame".into()));
+        }
+        let grabbed = if scale_needed {
+            let source = source_texture.as_ref().expect("gpu source");
+            match stream.grab_gpu(source) {
+                Ok(Some(dims)) => {
+                    if dims != (width, height) {
+                        return Err(AttemptErr::Fallback(
+                            "capture size changed before first frame".into(),
+                        ));
+                    }
+                    scaler.as_ref().expect("gpu scaler").render(0);
+                    Ok(true)
+                }
+                Ok(None) => Ok(false),
+                Err(error) => Err(error),
+            }
+        } else {
+            match stream.grab_gpu(&ring[0]) {
+                Ok(Some(dims)) => {
+                    if dims != (width, height) {
+                        return Err(AttemptErr::Fallback(
+                            "capture size changed before first frame".into(),
+                        ));
+                    }
+                    Ok(true)
+                }
+                Ok(None) => Ok(false),
+                Err(error) => Err(error),
+            }
+        };
+        match grabbed {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(error) => {
+                crate::controller::trace(&format!("record: gpu first frame error: {error:?}"));
+                return Err(AttemptErr::Fallback("gpu capture failed".into()));
+            }
+        }
+        if Instant::now() > deadline {
+            return Err(AttemptErr::Fallback("no gpu frame arrived".into()));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    let start = Instant::now();
+    let first_duration = video_timestamp(1) - video_timestamp(0);
+    sink.write_gpu_frame(&ring[0], 0, first_duration)
+        .map_err(|e| {
+            crate::controller::trace(&format!("record: gpu first write failed: {e}"));
+            AttemptErr::Fallback(e)
+        })?;
+    if let Some(set) = audio.as_mut() {
+        let pcm = set.mix_frames(frames_per_tick);
+        sink.write_audio(&pcm).map_err(AttemptErr::Fatal)?;
+    }
+    let mut frame_index: i64 = 1;
+    let mut slot = 1 % GPU_RING;
+
+    while !stop.load(Ordering::Relaxed) {
+        let target = start + Duration::from_nanos(frame_index as u64 * frame_ns);
+        let now = Instant::now();
+        if target > now {
+            std::thread::sleep(target - now);
+        }
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if scale_needed {
+            let source = source_texture.as_ref().expect("gpu source");
+            match stream.grab_gpu(source) {
+                Ok(Some(dims)) if dims != (width, height) => {
+                    return Err(AttemptErr::Fatal(
+                        "The display size changed while recording".into(),
+                    ));
+                }
+                Ok(_) => scaler.as_ref().expect("gpu scaler").render(slot),
+                Err(error) => {
+                    crate::controller::trace(&format!("record: gpu grab error: {error:?}"));
+                    return Err(AttemptErr::Fatal("Screen capture stopped".into()));
+                }
+            }
+        } else {
+            match stream.grab_gpu(&ring[slot]) {
+                Ok(Some(dims)) if dims != (width, height) => {
+                    return Err(AttemptErr::Fatal(
+                        "The display size changed while recording".into(),
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    crate::controller::trace(&format!("record: gpu grab error: {error:?}"));
+                    return Err(AttemptErr::Fatal("Screen capture stopped".into()));
+                }
+            }
+        }
+        let timestamp = video_timestamp(frame_index);
+        let duration = video_timestamp(frame_index + 1) - timestamp;
+        sink.write_gpu_frame(&ring[slot], timestamp, duration)
+            .map_err(|e| {
+                crate::controller::trace(&format!("record: gpu write failed: {e}"));
+                AttemptErr::Fatal(e)
+            })?;
+        if let Some(set) = audio.as_mut() {
+            let pcm = set.mix_frames(frames_per_tick);
+            sink.write_audio(&pcm).map_err(AttemptErr::Fatal)?;
+        }
+        slot = (slot + 1) % GPU_RING;
+        frame_index += 1;
+    }
+
+    sink.finalize().map_err(|e| {
+        crate::controller::trace(&format!("record: finalize failed: {e}"));
+        AttemptErr::Fatal(e)
+    })?;
+    let size_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let duration_secs = ((frame_index as u64) / fps64).max(1) as u32;
+    crate::controller::trace(&format!(
+        "record: pipeline gpu {} {}x{} @ {} fps ({} frames)",
+        if scale_needed { "scaled" } else { "native" },
+        out_w,
+        out_h,
+        fps,
+        frame_index
+    ));
+    Ok(RecInfo {
+        width: out_w,
+        height: out_h,
+        duration_secs,
+        size_bytes,
+    })
+}
+
+fn run_recording_cpu(
+    path: &std::path::Path,
+    hmon: isize,
+    include_cursor: bool,
+    audio_cfg: &AudioConfig,
+    stop: &Arc<AtomicBool>,
+    hardware: bool,
+) -> Result<RecInfo, AttemptErr> {
+    let hmon = windows::Win32::Graphics::Gdi::HMONITOR(hmon as *mut core::ffi::c_void);
+    let mut stream = MonitorStream::open_hmon(hmon, include_cursor).map_err(|e| {
+        crate::controller::trace(&format!("record: capture open failed: {e:?}"));
+        AttemptErr::Fatal("Could not open screen capture".to_string())
     })?;
 
     let mut bgra: Vec<u8> = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(1500);
     let (width, height) = loop {
         if stop.load(Ordering::Relaxed) {
-            return Err("Stopped before the first frame".into());
+            return Err(AttemptErr::Fatal("Stopped before the first frame".into()));
         }
         match stream.grab(&mut bgra) {
             Ok(Some(dims)) => break dims,
             Ok(None) => {}
             Err(error) => {
                 crate::controller::trace(&format!("record: first frame error: {error:?}"));
-                return Err("Could not capture a frame".into());
+                return Err(AttemptErr::Fatal("Could not capture a frame".into()));
             }
         }
         if Instant::now() > deadline {
-            return Err("No frame arrived".into());
+            return Err(AttemptErr::Fatal("No frame arrived".into()));
         }
         std::thread::sleep(Duration::from_millis(2));
     };
@@ -2360,30 +2972,45 @@ fn run_recording(
     let frame_ns = 1_000_000_000 / fps64;
     let video_timestamp = |index: i64| index * 10_000_000 / fps as i64;
 
-    let (out_w, out_h) = if audio_cfg.height > 0 && audio_cfg.height < height {
-        let oh = (audio_cfg.height & !1).max(2).min(height & !1);
-        let ow = (((width as f64 * oh as f64 / height as f64) / 2.0).round().max(1.0) as u32) * 2;
-        (ow.max(2), oh.max(2))
-    } else {
-        (width, height)
-    };
+    let (out_w, out_h) = target_resolution(width, height, audio_cfg.height);
     let scale_needed = out_w != width || out_h != height;
     let mut scaled: Vec<u8> = Vec::new();
 
-    let with_audio = audio_cfg.mic || audio_cfg.audio;
-    let mut audio = if with_audio {
-        Some(AudioSet::start(
-            audio_cfg.mic.then(|| audio_cfg.mic_device.clone()),
-            audio_cfg.audio.then(|| audio_cfg.audio_device.clone()),
-        )?)
+    let attributes = if hardware {
+        Some(unsafe { sink_attributes(None) }.map_err(AttemptErr::Fallback)?)
     } else {
         None
     };
-
-    let mut sink = MfSink::new(path, out_w, out_h, with_audio, fps).map_err(|error| {
+    let with_audio = audio_cfg.mic || audio_cfg.audio;
+    let mut sink = MfSink::new(
+        path,
+        out_w,
+        out_h,
+        with_audio,
+        fps,
+        attributes.as_ref(),
+    )
+    .map_err(|error| {
         crate::controller::trace(&format!("record: writer setup failed: {error}"));
-        error
+        if error.starts_with("audio") {
+            AttemptErr::Fatal(error)
+        } else if hardware {
+            AttemptErr::Fallback(error)
+        } else {
+            AttemptErr::Fatal(error)
+        }
     })?;
+    let mut audio = if with_audio {
+        Some(
+            AudioSet::start(
+                audio_cfg.mic.then(|| audio_cfg.mic_device.clone()),
+                audio_cfg.audio.then(|| audio_cfg.audio_device.clone()),
+            )
+            .map_err(AttemptErr::Fatal)?,
+        )
+    } else {
+        None
+    };
 
     let start = Instant::now();
     if scale_needed {
@@ -2394,11 +3021,15 @@ fn run_recording(
     sink.write_frame(first_frame, 0, first_duration)
         .map_err(|e| {
             crate::controller::trace(&format!("record: first write failed: {e}"));
-            e
+            if hardware {
+                AttemptErr::Fallback(e)
+            } else {
+                AttemptErr::Fatal(e)
+            }
         })?;
     if let Some(set) = audio.as_mut() {
         let pcm = set.mix_frames(frames_per_tick);
-        sink.write_audio(&pcm)?;
+        sink.write_audio(&pcm).map_err(AttemptErr::Fatal)?;
     }
     let mut frame_index: i64 = 1;
 
@@ -2413,12 +3044,14 @@ fn run_recording(
         }
         match stream.grab(&mut bgra) {
             Ok(Some(dims)) if dims != (width, height) => {
-                return Err("The display size changed while recording".into());
+                return Err(AttemptErr::Fatal(
+                    "The display size changed while recording".into(),
+                ));
             }
             Ok(_) => {}
             Err(error) => {
                 crate::controller::trace(&format!("record: grab error: {error:?}"));
-                return Err("Screen capture stopped".into());
+                return Err(AttemptErr::Fatal("Screen capture stopped".into()));
             }
         }
         if scale_needed {
@@ -2430,25 +3063,28 @@ fn run_recording(
         sink.write_frame(frame_slice, timestamp, duration)
             .map_err(|e| {
                 crate::controller::trace(&format!("record: write failed: {e}"));
-                e
+                AttemptErr::Fatal(e)
             })?;
         if let Some(set) = audio.as_mut() {
             let pcm = set.mix_frames(frames_per_tick);
-            sink.write_audio(&pcm)?;
+            sink.write_audio(&pcm).map_err(AttemptErr::Fatal)?;
         }
         frame_index += 1;
     }
 
     sink.finalize().map_err(|e| {
         crate::controller::trace(&format!("record: finalize failed: {e}"));
-        e
+        AttemptErr::Fatal(e)
     })?;
     let size_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    // Whole seconds elapsed, at least 1 so the history line never says 00:00.
     let duration_secs = ((frame_index as u64) / fps64).max(1) as u32;
     crate::controller::trace(&format!(
-        "record: encoded {}x{} @ {} fps ({} frames)",
-        out_w, out_h, fps, frame_index
+        "record: pipeline cpu {} {}x{} @ {} fps ({} frames)",
+        if hardware { "hardware" } else { "software" },
+        out_w,
+        out_h,
+        fps,
+        frame_index
     ));
     Ok(RecInfo {
         width: out_w,
@@ -2457,7 +3093,6 @@ fn run_recording(
         size_bytes,
     })
 }
-
 
 /// Area-average (bilinear) BGRA downscale for monitors larger than the
 /// chosen output height. The destination keeps the monitor's aspect ratio.
@@ -2544,6 +3179,211 @@ struct MfSink {
     audio: Option<AudioStream>,
 }
 
+/// Add the H.264 video and optional AAC audio streams to a sink writer.
+/// Shared by the CPU-memory and GPU-texture recording paths.
+unsafe fn setup_sink_streams(
+    writer: &IMFSinkWriter,
+    width: u32,
+    height: u32,
+    with_audio: bool,
+    fps: u32,
+) -> Result<(u32, Option<(u32, IMFSample, IMFMediaBuffer)>), String> {
+    unsafe {
+    let fps64 = fps as u64;
+    let output = MFCreateMediaType().map_err(|e| format!("output type: {e:?}"))?;
+    output
+        .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+        .map_err(|e| format!("major: {e:?}"))?;
+    output
+        .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
+        .map_err(|e| format!("codec: {e:?}"))?;
+    let bitrate =
+        ((width as u64 * height as u64 * 4 * fps64 / 30).clamp(2_000_000, 24_000_000)) as u32;
+    output
+        .SetUINT32(&MF_MT_AVG_BITRATE, bitrate)
+        .map_err(|e| format!("bitrate: {e:?}"))?;
+    output
+        .SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)
+        .map_err(|e| format!("size: {e:?}"))?;
+    output
+        .SetUINT64(&MF_MT_FRAME_RATE, (fps64 << 32) | 1)
+        .map_err(|e| format!("rate: {e:?}"))?;
+    output
+        .SetUINT32(
+            &MF_MT_INTERLACE_MODE,
+            MFVideoInterlace_Progressive.0 as u32,
+        )
+        .map_err(|e| format!("interlace: {e:?}"))?;
+    output
+        .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)
+        .map_err(|e| format!("aspect: {e:?}"))?;
+    let stream_index = writer
+        .AddStream(&output)
+        .map_err(|e| format!("add stream: {e:?}"))?;
+
+    let mut audio = None;
+    if with_audio {
+        let out_audio = MFCreateMediaType().map_err(|e| format!("audio output: {e:?}"))?;
+        out_audio
+            .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
+            .map_err(|e| format!("audio major: {e:?}"))?;
+        out_audio
+            .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)
+            .map_err(|e| format!("audio codec: {e:?}"))?;
+        out_audio
+            .SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)
+            .map_err(|e| format!("audio channels: {e:?}"))?;
+        out_audio
+            .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)
+            .map_err(|e| format!("audio rate: {e:?}"))?;
+        out_audio
+            .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
+            .map_err(|e| format!("audio bits: {e:?}"))?;
+        out_audio
+            .SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16_000)
+            .map_err(|e| format!("audio bytes: {e:?}"))?;
+        let audio_index = writer
+            .AddStream(&out_audio)
+            .map_err(|e| format!("add audio stream: {e:?}"))?;
+
+        let in_audio = MFCreateMediaType().map_err(|e| format!("audio input: {e:?}"))?;
+        in_audio
+            .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
+            .map_err(|e| format!("audio input major: {e:?}"))?;
+        in_audio
+            .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)
+            .map_err(|e| format!("audio input codec: {e:?}"))?;
+        in_audio
+            .SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)
+            .map_err(|e| format!("audio input channels: {e:?}"))?;
+        in_audio
+            .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)
+            .map_err(|e| format!("audio input rate: {e:?}"))?;
+        in_audio
+            .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
+            .map_err(|e| format!("audio input bits: {e:?}"))?;
+        in_audio
+            .SetUINT32(
+                &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                SAMPLE_RATE * CHANNELS as u32 * 2,
+            )
+            .map_err(|e| format!("audio input bytes: {e:?}"))?;
+        in_audio
+            .SetUINT32(
+                &MF_MT_AUDIO_BLOCK_ALIGNMENT,
+                (CHANNELS * 2) as u32,
+            )
+            .map_err(|e| format!("audio input alignment: {e:?}"))?;
+        writer
+            .SetInputMediaType(audio_index, &in_audio, None::<&IMFAttributes>)
+            .map_err(|e| format!("audio input media type: {e:?}"))?;
+
+        let audio_sample = MFCreateSample().map_err(|e| format!("audio sample: {e:?}"))?;
+        let audio_buffer = MFCreateMemoryBuffer(AUDIO_BUFFER_BYTES)
+            .map_err(|e| format!("audio buffer: {e:?}"))?;
+        audio_sample
+            .AddBuffer(&audio_buffer)
+            .map_err(|e| format!("audio add buffer: {e:?}"))?;
+        audio = Some((audio_index, audio_sample, audio_buffer));
+    }
+
+    let input = MFCreateMediaType().map_err(|e| format!("input type: {e:?}"))?;
+    input
+        .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+        .map_err(|e| format!("input major: {e:?}"))?;
+    input
+        .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+        .map_err(|e| format!("input format: {e:?}"))?;
+    input
+        .SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)
+        .map_err(|e| format!("input size: {e:?}"))?;
+    input
+        .SetUINT64(&MF_MT_FRAME_RATE, (fps64 << 32) | 1)
+        .map_err(|e| format!("input rate: {e:?}"))?;
+    input
+        .SetUINT32(
+            &MF_MT_INTERLACE_MODE,
+            MFVideoInterlace_Progressive.0 as u32,
+        )
+        .map_err(|e| format!("input interlace: {e:?}"))?;
+    input
+        .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)
+        .map_err(|e| format!("input aspect: {e:?}"))?;
+    writer
+        .SetInputMediaType(stream_index, &input, None::<&IMFAttributes>)
+        .map_err(|e| format!("input media type: {e:?}"))?;
+    Ok((stream_index, audio))
+
+    }}
+
+/// Create the sink writer's attributes. The GPU path registers the D3D
+/// device manager; the hardware-only CPU path just asks for hardware MFTs.
+unsafe fn sink_attributes(
+    device_manager: Option<&IMFDXGIDeviceManager>,
+) -> Result<IMFAttributes, String> {
+    unsafe {
+    let mut attributes: Option<IMFAttributes> = None;
+    MFCreateAttributes(&mut attributes, 2).map_err(|e| format!("attributes: {e:?}"))?;
+    let attributes = attributes.expect("sink attributes");
+    attributes
+        .SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)
+        .map_err(|e| format!("hardware transforms: {e:?}"))?;
+    if let Some(manager) = device_manager {
+        attributes
+            .SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, manager)
+            .map_err(|e| format!("d3d manager: {e:?}"))?;
+    }
+    Ok(attributes)
+
+    }}
+
+unsafe fn write_audio_to(
+    writer: &IMFSinkWriter,
+    audio: &mut Option<AudioStream>,
+    pcm: &[i16],
+) -> Result<(), String> {
+    unsafe {
+    let Some(audio) = audio.as_mut() else {
+        return Ok(());
+    };
+    let frames = (pcm.len() / CHANNELS) as u64;
+    if frames == 0 {
+        return Ok(());
+    }
+    let bytes = pcm.len() * 2;
+    let ts = (audio.frames_written as i128 * 10_000_000 / SAMPLE_RATE as i128) as i64;
+    let next =
+        ((audio.frames_written + frames) as i128 * 10_000_000 / SAMPLE_RATE as i128) as i64;
+    let mut data: *mut u8 = std::ptr::null_mut();
+    audio
+        .buffer
+        .Lock(&mut data, None, None)
+        .map_err(|e| format!("audio lock: {e:?}"))?;
+    std::ptr::copy_nonoverlapping(pcm.as_ptr() as *const u8, data, bytes);
+    audio
+        .buffer
+        .Unlock()
+        .map_err(|e| format!("audio unlock: {e:?}"))?;
+    audio
+        .buffer
+        .SetCurrentLength(bytes as u32)
+        .map_err(|e| format!("audio length: {e:?}"))?;
+    audio
+        .sample
+        .SetSampleTime(ts)
+        .map_err(|e| format!("audio time: {e:?}"))?;
+    audio
+        .sample
+        .SetSampleDuration(next - ts)
+        .map_err(|e| format!("audio duration: {e:?}"))?;
+    writer
+        .WriteSample(audio.index, &audio.sample)
+        .map_err(|e| format!("write audio: {e:?}"))?;
+    audio.frames_written += frames;
+    Ok(())
+
+    }}
+
 impl MfSink {
     fn new(
         path: &std::path::Path,
@@ -2551,143 +3391,15 @@ impl MfSink {
         height: u32,
         with_audio: bool,
         fps: u32,
+        attributes: Option<&IMFAttributes>,
     ) -> Result<Self, String> {
-        let fps64 = fps as u64;
         unsafe {
             let wide = HSTRING::from(path.to_string_lossy().to_string());
-            let writer = MFCreateSinkWriterFromURL(
-                &wide,
-                None::<&IMFByteStream>,
-                None::<&IMFAttributes>,
-            )
-            .map_err(|e| format!("sink writer: {e:?}"))?;
-
-            let output = MFCreateMediaType().map_err(|e| format!("output type: {e:?}"))?;
-            output
-                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-                .map_err(|e| format!("major: {e:?}"))?;
-            output
-                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
-                .map_err(|e| format!("codec: {e:?}"))?;
-            let bitrate = ((width as u64 * height as u64 * 4 * fps64 / 30).clamp(2_000_000, 24_000_000)) as u32;
-            output
-                .SetUINT32(&MF_MT_AVG_BITRATE, bitrate)
-                .map_err(|e| format!("bitrate: {e:?}"))?;
-            output
-                .SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)
-                .map_err(|e| format!("size: {e:?}"))?;
-            output
-                .SetUINT64(&MF_MT_FRAME_RATE, (fps64 << 32) | 1)
-                .map_err(|e| format!("rate: {e:?}"))?;
-            output
-                .SetUINT32(
-                    &MF_MT_INTERLACE_MODE,
-                    MFVideoInterlace_Progressive.0 as u32,
-                )
-                .map_err(|e| format!("interlace: {e:?}"))?;
-            output
-                .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)
-                .map_err(|e| format!("aspect: {e:?}"))?;
-            let stream_index = writer
-                .AddStream(&output)
-                .map_err(|e| format!("add stream: {e:?}"))?;
-
-            let mut audio = None;
-            if with_audio {
-                let out_audio = MFCreateMediaType().map_err(|e| format!("audio output: {e:?}"))?;
-                out_audio
-                    .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
-                    .map_err(|e| format!("audio major: {e:?}"))?;
-                out_audio
-                    .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)
-                    .map_err(|e| format!("audio codec: {e:?}"))?;
-                out_audio
-                    .SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)
-                    .map_err(|e| format!("audio channels: {e:?}"))?;
-                out_audio
-                    .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)
-                    .map_err(|e| format!("audio rate: {e:?}"))?;
-                out_audio
-                    .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
-                    .map_err(|e| format!("audio bits: {e:?}"))?;
-                out_audio
-                    .SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16_000)
-                    .map_err(|e| format!("audio bytes: {e:?}"))?;
-                let audio_index = writer
-                    .AddStream(&out_audio)
-                    .map_err(|e| format!("add audio stream: {e:?}"))?;
-
-                let in_audio = MFCreateMediaType().map_err(|e| format!("audio input: {e:?}"))?;
-                in_audio
-                    .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)
-                    .map_err(|e| format!("audio input major: {e:?}"))?;
-                in_audio
-                    .SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)
-                    .map_err(|e| format!("audio input codec: {e:?}"))?;
-                in_audio
-                    .SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)
-                    .map_err(|e| format!("audio input channels: {e:?}"))?;
-                in_audio
-                    .SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)
-                    .map_err(|e| format!("audio input rate: {e:?}"))?;
-                in_audio
-                    .SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)
-                    .map_err(|e| format!("audio input bits: {e:?}"))?;
-                in_audio
-                    .SetUINT32(
-                        &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-                        SAMPLE_RATE * CHANNELS as u32 * 2,
-                    )
-                    .map_err(|e| format!("audio input bytes: {e:?}"))?;
-                in_audio
-                    .SetUINT32(
-                        &MF_MT_AUDIO_BLOCK_ALIGNMENT,
-                        (CHANNELS * 2) as u32,
-                    )
-                    .map_err(|e| format!("audio input alignment: {e:?}"))?;
-                writer
-                    .SetInputMediaType(audio_index, &in_audio, None::<&IMFAttributes>)
-                    .map_err(|e| format!("audio input media type: {e:?}"))?;
-
-                let audio_sample = MFCreateSample().map_err(|e| format!("audio sample: {e:?}"))?;
-                let audio_buffer = MFCreateMemoryBuffer(AUDIO_BUFFER_BYTES)
-                    .map_err(|e| format!("audio buffer: {e:?}"))?;
-                audio_sample
-                    .AddBuffer(&audio_buffer)
-                    .map_err(|e| format!("audio add buffer: {e:?}"))?;
-                audio = Some(AudioStream {
-                    index: audio_index,
-                    sample: audio_sample,
-                    buffer: audio_buffer,
-                    frames_written: 0,
-                });
-            }
-
-            let input = MFCreateMediaType().map_err(|e| format!("input type: {e:?}"))?;
-            input
-                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-                .map_err(|e| format!("input major: {e:?}"))?;
-            input
-                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
-                .map_err(|e| format!("input format: {e:?}"))?;
-            input
-                .SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | height as u64)
-                .map_err(|e| format!("input size: {e:?}"))?;
-            input
-                .SetUINT64(&MF_MT_FRAME_RATE, (fps64 << 32) | 1)
-                .map_err(|e| format!("input rate: {e:?}"))?;
-            input
-                .SetUINT32(
-                    &MF_MT_INTERLACE_MODE,
-                    MFVideoInterlace_Progressive.0 as u32,
-                )
-                .map_err(|e| format!("input interlace: {e:?}"))?;
-            input
-                .SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)
-                .map_err(|e| format!("input aspect: {e:?}"))?;
-            writer
-                .SetInputMediaType(stream_index, &input, None::<&IMFAttributes>)
-                .map_err(|e| format!("input media type: {e:?}"))?;
+            let writer =
+                MFCreateSinkWriterFromURL(&wide, None::<&IMFByteStream>, attributes)
+                    .map_err(|e| format!("sink writer: {e:?}"))?;
+            let (stream_index, audio_parts) =
+                setup_sink_streams(&writer, width, height, with_audio, fps)?;
             writer
                 .BeginWriting()
                 .map_err(|e| format!("begin writing: {e:?}"))?;
@@ -2699,6 +3411,12 @@ impl MfSink {
             sample
                 .AddBuffer(&buffer)
                 .map_err(|e| format!("add buffer: {e:?}"))?;
+            let audio = audio_parts.map(|(index, sample, buffer)| AudioStream {
+                index,
+                sample,
+                buffer,
+                frames_written: 0,
+            });
             Ok(Self {
                 writer,
                 sample,
@@ -2748,46 +3466,7 @@ impl MfSink {
     }
 
     fn write_audio(&mut self, pcm: &[i16]) -> Result<(), String> {
-        let Some(audio) = self.audio.as_mut() else {
-            return Ok(());
-        };
-        let frames = (pcm.len() / CHANNELS) as u64;
-        if frames == 0 {
-            return Ok(());
-        }
-        let bytes = pcm.len() * 2;
-        let ts = (audio.frames_written as i128 * 10_000_000 / SAMPLE_RATE as i128) as i64;
-        let next =
-            ((audio.frames_written + frames) as i128 * 10_000_000 / SAMPLE_RATE as i128) as i64;
-        unsafe {
-            let mut data: *mut u8 = std::ptr::null_mut();
-            audio
-                .buffer
-                .Lock(&mut data, None, None)
-                .map_err(|e| format!("audio lock: {e:?}"))?;
-            std::ptr::copy_nonoverlapping(pcm.as_ptr() as *const u8, data, bytes);
-            audio
-                .buffer
-                .Unlock()
-                .map_err(|e| format!("audio unlock: {e:?}"))?;
-            audio
-                .buffer
-                .SetCurrentLength(bytes as u32)
-                .map_err(|e| format!("audio length: {e:?}"))?;
-            audio
-                .sample
-                .SetSampleTime(ts)
-                .map_err(|e| format!("audio time: {e:?}"))?;
-            audio
-                .sample
-                .SetSampleDuration(next - ts)
-                .map_err(|e| format!("audio duration: {e:?}"))?;
-            self.writer
-                .WriteSample(audio.index, &audio.sample)
-                .map_err(|e| format!("write audio: {e:?}"))?;
-        }
-        audio.frames_written += frames;
-        Ok(())
+        unsafe { write_audio_to(&self.writer, &mut self.audio, pcm) }
     }
 
     fn frame_bytes(&self) -> u32 {

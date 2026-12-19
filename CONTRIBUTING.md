@@ -104,6 +104,10 @@ keep placeholders like `{hotkey}`, `{version}` and `{n}` exactly as they are.
   `scripts\gen_font.py`.
 - App and installer icons come from `scripts\gen_icon.py` and
   `scripts\gen_setup_icons.py` (Pillow via `uv run --with pillow`).
+- The recording scaler shader source is `assets\shaders\scale.hlsl`. If you
+  edit it, rebuild the committed `.cso` files with the Windows SDK `fxc.exe`
+  (for example `fxc /nologo /T vs_5_0 /E VSMain /Fo assets\shaders\scale_vs.cso assets\shaders\scale.hlsl`
+  and the matching `ps_5_0` / `PSMain` command).
 
 All bundled third-party assets are credited with their licence in the README.
 Add a row there for any new asset.

@@ -11,9 +11,10 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+    D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
+    ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
@@ -58,7 +59,7 @@ fn create_ctx() -> Result<Ctx> {
             None,
             windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE,
             HMODULE::default(),
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
             None,
             D3D11_SDK_VERSION,
             Some(&mut device),
@@ -68,6 +69,13 @@ fn create_ctx() -> Result<Ctx> {
     };
     let device = device.expect("d3d11 device");
     let context = context.expect("d3d11 context");
+    // The same device feeds the Media Foundation sink writer; video support
+    // and multithread protection are required for hardware encoders to use it.
+    if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+        unsafe {
+            let _ = mt.SetMultithreadProtected(true);
+        }
+    }
 
     let dxgi_device: IDXGIDevice = device.cast()?;
     let inspectable = unsafe {
@@ -191,6 +199,7 @@ pub struct MonitorStream {
     session: GraphicsCaptureSession,
     staging: Option<ID3D11Texture2D>,
     staged_size: (u32, u32),
+    size: (u32, u32),
 }
 
 impl MonitorStream {
@@ -216,8 +225,46 @@ impl MonitorStream {
                 session,
                 staging: None,
                 staged_size: (0, 0),
+                size: (size.Width as u32, size.Height as u32),
             })
         })
+    }
+
+    /// Native pixel size of the captured monitor.
+    pub fn dimensions(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// The Direct3D device and context that Windows Graphics Capture delivers
+    /// frames on, so an encoder can consume the textures without a CPU copy.
+    pub fn d3d(&self) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+        with_ctx(|ctx| Ok((ctx.device.clone(), ctx.context.clone())))
+    }
+
+    /// Copy the newest captured frame straight into `target` on the GPU.
+    /// Returns `Ok(None)` when no new frame has arrived yet.
+    pub fn grab_gpu(&mut self, target: &ID3D11Texture2D) -> Result<Option<(u32, u32)>> {
+        let mut latest = None;
+        while let Ok(frame) = self.pool.TryGetNextFrame() {
+            latest = Some(frame);
+        }
+        let Some(frame) = latest else {
+            return Ok(None);
+        };
+        let surface = frame.Surface()?;
+        let access: windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess =
+            surface.cast()?;
+        let (texture, width, height) = unsafe {
+            let texture: ID3D11Texture2D = access.GetInterface()?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            texture.GetDesc(&mut desc);
+            (texture, desc.Width, desc.Height)
+        };
+        with_ctx(|ctx| unsafe {
+            ctx.context.CopyResource(target, &texture);
+            Ok((width, height))
+        })?;
+        Ok(Some((width, height)))
     }
 
     /// Take the newest available frame, if any has arrived since the last call.

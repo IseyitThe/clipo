@@ -101,7 +101,7 @@ Dev helper scripts in `scripts\` launch the release build and take screenshots i
 
 One process, one UI thread, one message loop. Overlay, panel, toast and installer are plain Win32 windows on that thread.
 
-- **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops. Recording streams the same frames to Media Foundation H.264 MP4 at 30 fps; WASAPI microphone and system loopback are mixed into one stereo AAC track.
+- **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops. Recording keeps frames on the GPU (optional shader downscale), feeds the textures straight to a Media Foundation hardware H.264 encoder, and falls back to hardware transforms on CPU frames, then software encoding. WASAPI microphone and system loopback are event-driven, mixed into one stereo AAC track.
 - **Overlay and quick editor:** Win32 + GDI on an offscreen back buffer, anti-aliased per-pixel strokes.
 - **Panel:** Direct2D DC render target on a per-pixel alpha layered window; DirectWrite text with bundled Outfit.
 - **Toasts and sound:** own layered window; embedded CC0 shutter sound, volume scaled in memory.
@@ -122,7 +122,7 @@ src/
   dialogs.rs, files.rs, update.rs     folder picker, open/reveal, self-update
 installer/                            custom installer and uninstaller crate
 locales/                              en.json, tr.json
-assets/                               fonts, sounds, icon sources
+assets/                               fonts, sounds, shaders, icon sources
 docs/screenshots/                     README images
 scripts/                              generators and dev helpers
 ```
