@@ -46,6 +46,8 @@ pub struct Shape {
     pub text: String,
     /// How `Tool::Blur` hides its area; ignored by the other tools.
     pub blur: BlurStyle,
+    /// Gaussian blur strength remembered when the shape was started.
+    pub blur_density: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -98,6 +100,8 @@ pub struct Editor {
     pub color: u32,
     /// Blur style for new shapes, taken from Settings.
     pub blur_style: BlurStyle,
+    /// Gaussian blur density for new shapes, taken from Settings.
+    pub blur_density: u8,
     /// Show the controls hint inside the crop until the first shape is drawn.
     pub hint_visible: bool,
     /// The shape being dragged, not yet baked into the canvas.
@@ -156,6 +160,7 @@ impl Editor {
             tool: Tool::Pen,
             color: DEFAULT_COLOR,
             blur_style: crate::state::with(|s| s.settings.blur_style),
+            blur_density: crate::state::with(|s| s.settings.gaussian_density).clamp(1, 100),
             hint_visible: !crate::state::with(|s| s.settings.editor_hint_seen),
             current: None,
             scale,
@@ -349,6 +354,7 @@ impl Editor {
             points: vec![point],
             text: String::new(),
             blur: self.blur_style,
+            blur_density: self.blur_density,
         });
     }
 
@@ -362,6 +368,7 @@ impl Editor {
             points: vec![point],
             text: String::new(),
             blur: self.blur_style,
+            blur_density: self.blur_density,
         });
     }
 
@@ -433,6 +440,7 @@ impl Editor {
                 .collect(),
             text: shape.text.clone(),
             blur: shape.blur,
+            blur_density: shape.blur_density,
         }
     }
 
@@ -575,7 +583,7 @@ pub fn draw_shape(surface: &Surface, shape: &Shape, width: f32) {
                     pixelate(surface, l, t, r, b, block);
                 }
                 BlurStyle::Gaussian => {
-                    let radius = ((width * 2.8).round() as i32).max(6);
+                    let radius = gaussian_radius(width, shape.blur_density);
                     blur_region(surface, l, t, r, b, radius, 0.0);
                 }
                 BlurStyle::Frosted => {
@@ -661,6 +669,12 @@ pub fn with_text_font<R>(width: f32, f: impl FnOnce(&gdi::Text) -> R) -> Option<
         }
         slot.as_ref().map(|(_, font)| f(font))
     })
+}
+
+/// Radius of the Gaussian blur: width * 2.8 at the default density 50.
+fn gaussian_radius(width: f32, density: u8) -> i32 {
+    let factor = (density.clamp(1, 100) as f32 / 50.0) * 2.8;
+    ((width * factor).round() as i32).max(1)
 }
 
 /// Smooth blur over an area: three box-blur passes (~Gaussian) done on a copy
@@ -1234,6 +1248,14 @@ pub fn scale_at(monitors: &[Monitor], x: i32, y: i32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaussian_density_scales_radius() {
+        assert_eq!(gaussian_radius(3.0, 50), 8);
+        assert!(gaussian_radius(3.0, 100) > gaussian_radius(3.0, 50));
+        assert!(gaussian_radius(3.0, 10) < gaussian_radius(3.0, 50));
+        assert_eq!(gaussian_radius(0.1, 1), 1);
+    }
 
     #[test]
     fn box_blur_spreads_a_bright_pixel_and_keeps_edges() {

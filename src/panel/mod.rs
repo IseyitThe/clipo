@@ -103,6 +103,7 @@ enum Hit {
     FormatPng,
     FormatJpeg,
     JpegQuality,
+    GaussianDensity,
     Recent(usize),
     RecentReveal(usize),
     BindArea,
@@ -563,6 +564,7 @@ impl Panel {
 
         let current = state::with(|s| match hit {
             Hit::JpegQuality => s.settings.jpeg_quality,
+            Hit::GaussianDensity => s.settings.gaussian_density,
             _ => s.settings.sound_volume,
         });
         if value == current {
@@ -570,6 +572,7 @@ impl Panel {
         }
         state::with(|s| match hit {
             Hit::JpegQuality => s.settings.jpeg_quality = value,
+            Hit::GaussianDensity => s.settings.gaussian_density = value,
             _ => s.settings.sound_volume = value,
         });
         true
@@ -745,7 +748,7 @@ fn action(hit: Hit) {
         Hit::PatternPlain => update(|s| s.filename_pattern = "{date}_{time}".into()),
         Hit::FormatPng => update(|s| s.image_format = ImageFormat::Png),
         Hit::FormatJpeg => update(|s| s.image_format = ImageFormat::Jpeg),
-        Hit::JpegQuality => {
+        Hit::JpegQuality | Hit::GaussianDensity => {
             storage::save_settings(&state::with(|s| s.settings.clone()));
         }
         Hit::Recent(index) => {
@@ -1368,7 +1371,12 @@ fn draw_settings(
 
     // -- capture ------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.capture"));
-    col = card(ui, content, y, &[54.0, 54.0]);
+    let capture_rows: &[f32] = if settings.blur_style == BlurStyle::Gaussian {
+        &[54.0, 54.0, 44.0]
+    } else {
+        &[54.0, 54.0]
+    };
+    col = card(ui, content, y, capture_rows);
     let mut ry = col.top;
     let row = Rect::new(col.left, ry, col.width(), 54.0);
     setting_row(ui, row, &i18n::t("settings.include_cursor"), None, true);
@@ -1399,6 +1407,34 @@ fn draw_settings(
         &[pixel.as_str(), smooth.as_str(), frosted.as_str()],
         selected,
     );
+    ry += 54.0;
+
+    // Gaussian strength only matters while the Gaussian style is picked.
+    if settings.blur_style == BlurStyle::Gaussian {
+        let row = Rect::new(col.left, ry, col.width(), 44.0);
+        ui.text(
+            &i18n::t("settings.gaussian_density"),
+            Font::new(TEXT_FAMILY, 11.0),
+            row.at(16.0, 14.0, 130.0, 16.0),
+            ui.p.text_muted,
+        );
+        let value = settings.gaussian_density;
+        ui.slider(
+            Hit::GaussianDensity,
+            "h.gauss",
+            Rect::new(row.left + 150.0, row.top + 8.0, row.width() - 206.0, 28.0),
+            value,
+        );
+        let percent = format!("{value}%");
+        ui.text(
+            &percent,
+            Font::new(TEXT_FAMILY, 11.0),
+            row.at(row.width() - 46.0, 14.0, 42.0, 16.0),
+            ui.p.text_faint,
+        );
+        ry += 44.0;
+    }
+    let _ = ry;
     y = col.bottom + 18.0;
 
     // -- output -------------------------------------------------------------
@@ -2100,7 +2136,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return false;
                     }
                     match panel.drag {
-                        Some(hit @ (Hit::SoundVolume | Hit::JpegQuality)) => {
+                        Some(hit @ (Hit::SoundVolume | Hit::JpegQuality | Hit::GaussianDensity)) => {
                             panel.set_slider_at(hit, pos.0)
                         }
                         _ => false,
@@ -2152,7 +2188,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     panel.drag = None;
                     match panel.hit_at(pos.0, pos.1) {
-                        Some(hit @ (Hit::SoundVolume | Hit::JpegQuality)) => {
+                        Some(hit @ (Hit::SoundVolume | Hit::JpegQuality | Hit::GaussianDensity)) => {
                             panel.drag = Some(hit);
                             panel.set_slider_at(hit, pos.0)
                         }

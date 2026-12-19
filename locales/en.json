@@ -92,6 +92,7 @@
   "settings.format.jpeg": "JPEG",
   "settings.include_cursor": "Include the mouse cursor",
   "settings.blur_style": "Blur style",
+  "settings.gaussian_density": "Gaussian density",
   "settings.blur.pixelate": "Pixelate",
   "settings.blur.gaussian": "Blur",
   "settings.blur.frosted": "Frosted",

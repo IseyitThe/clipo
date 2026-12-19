@@ -23,7 +23,7 @@
 </p>
 
 - **`F10`** freezes the screen. Drag an area, click a window, or right click for full screen.
-- **Quick editor:** pen, arrow, rectangle, text and blur. Rounded toolbar, movable crop, resize handles.
+- **Quick editor:** pen, arrow, rectangle, text and blur (pixelate, Gaussian with adjustable density, frosted). Rounded toolbar, movable crop, resize handles.
 - **Output:** clipboard and/or file, PNG or JPEG, recent thumbnails, optional auto-delete of old shots.
 - **Native and quiet:** Direct2D panel, ~12 MB idle, 0% CPU. English and Turkish.
 - **Simple setup:** small per-user installer, no admin, silent GitHub updates.
@@ -66,7 +66,7 @@ All global hotkeys can be changed in **Settings → Hotkeys**.
 | Output folder | `%USERPROFILE%\Pictures\clipo` |
 | File name | `clipo_YYYY-MM-DD_HH-MM-SS.png` |
 | Image format | PNG (JPEG quality 92%) |
-| Blur style | Pixelate (also Blur, Frosted) |
+| Blur style | Pixelate (also Blur, Frosted; Gaussian density 50%) |
 | Shutter sound volume | 25% |
 | Auto-delete | off (30 days when enabled) |
 | History limit | 200 |

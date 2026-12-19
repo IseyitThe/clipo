@@ -1300,6 +1300,7 @@ fn paint_editor(
                 .collect(),
             text: shape.text.clone(),
             blur: shape.blur,
+            blur_density: shape.blur_density,
         };
         editor::draw_shape(&win.back, &shifted, ed.stroke_width());
         if shape.tool == editor::Tool::Text {

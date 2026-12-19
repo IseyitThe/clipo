@@ -92,6 +92,7 @@
   "settings.format.jpeg": "JPEG",
   "settings.include_cursor": "Fare imlecini dahil et",
   "settings.blur_style": "Bulanıklık biçimi",
+  "settings.gaussian_density": "Gaussian yoğunluğu",
   "settings.blur.pixelate": "Piksel",
   "settings.blur.gaussian": "Bulanık",
   "settings.blur.frosted": "Buzlu",

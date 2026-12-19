@@ -9,6 +9,9 @@ and this project follows [Semantic Versioning](https://semver.org).
 
 ### Added
 
+- **Gaussian blur density.** Settings -> Capture shows a Gaussian density
+  slider (50% default, matching the previous blur) while the Gaussian blur
+  style is selected.
 - **Screen recording.** `F9` (or the Record card) opens a pre-recording bar
   in the screenshot hint bar's look at the top of the monitor under the
   cursor. It has microphone and system audio switches, input and output

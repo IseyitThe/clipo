@@ -87,6 +87,8 @@ pub struct Settings {
     pub include_cursor: bool,
     /// How the Blur tool hides an area: mosaic, smooth blur or frosted glass.
     pub blur_style: BlurStyle,
+    /// Strength of the Gaussian blur, 1..=100 (50 keeps the original look).
+    pub gaussian_density: u8,
     /// Delete screenshots clipo saved itself once they are older than
     /// `retention_days`.
     pub auto_delete: bool,
@@ -133,6 +135,7 @@ impl Default for Settings {
             jpeg_quality: 92,
             include_cursor: true,
             blur_style: BlurStyle::Pixelate,
+            gaussian_density: 50,
             auto_delete: false,
             retention_days: 30,
 
