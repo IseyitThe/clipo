@@ -27,7 +27,7 @@
 - **Output:** clipboard and/or file, PNG or JPEG, recent thumbnails, optional auto-delete of old shots.
 - **Native and quiet:** Direct2D panel, ~12 MB idle, 0% CPU. English and Turkish.
 - **Simple setup:** small per-user installer, no admin, silent GitHub updates.
-- **Screen recording:** `F9` opens a bar on the monitor under the cursor to pick microphone and system audio devices (or turn them off), then Start records that monitor to an H.264 + AAC MP4 at 30 fps. Enter starts, Esc cancels, F9 stops.
+- **Screen recording:** `F9` dims the monitor live and opens a bar to pick microphone and system audio devices (or turn them off), then Start records that monitor to an H.264 + AAC MP4 at 30 fps. Enter starts, Esc cancels, F9 stops.
 
 <p align="center">
   <img src="docs/screenshots/panel.png" alt="clipo panel" width="215">

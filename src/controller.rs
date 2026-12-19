@@ -169,7 +169,10 @@ pub fn run() -> Result<()> {
                 continue;
             }
             match msg.message {
-                WM_HOTKEY => {
+                // Only the controller's own hotkeys are handled here; the
+                // recording bar registers Esc/Enter on its own window, and
+                // those must be dispatched to its window procedure.
+                WM_HOTKEY if msg.hwnd == hwnd => {
                     let id = msg.wParam.0 as i32;
                     if let Some(command) = hotkeys.resolve(id) {
                         dispatch(command);

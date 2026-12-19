@@ -17,6 +17,11 @@ and this project follows [Semantic Versioning](https://semver.org).
   whole monitor immediately to an H.264 MP4 at native resolution and
   30 fps; Esc (or `F9`) closes the bar without recording. Once recording
   starts the bar shows a red dot, elapsed timer, Stop button and `F9` chip.
+  While the bar is open the monitor under the cursor gets a live dark veil
+  (not a frozen screenshot); it is removed as soon as recording starts.
+  The device list refreshes while the bar stays open, so plugging in
+  headphones updates it without reopening. The bar fades in, switch knobs
+  slide, hovers fade and the device popup fades and slides into place.
   Microphone (WASAPI shared mode) and system audio (speaker loopback) are
   mixed into one stereo AAC track at 48 kHz; both switches can be on
   together or turned off for video only. Device choices and switches are

@@ -2,12 +2,13 @@
 //! and Media Foundation, with a floating bar styled like the screenshot
 //! hint bar.
 //!
-//! `F9` opens a pre-recording bar first. It holds microphone and system audio
-//! switches, their device selectors and a Start button. Start (or Enter)
-//! records immediately; the bar becomes a timer with Stop (or `F9`). Esc or
-//! `F9` before Start closes the bar without recording. Microphone and system
-//! audio are mixed into one AAC stereo track. The bar is never part of the
-//! capture.
+//! `F9` dims the monitor under the cursor with a live (not frozen) veil and
+//! opens a pre-recording bar. It holds microphone and system audio switches,
+//! their device selectors and a Start button. Start (or Enter) records
+//! immediately and removes the veil; the bar becomes a timer with Stop (or
+//! `F9`). Esc or `F9` before Start closes the bar without recording.
+//! Microphone and system audio are mixed into one AAC stereo track. The bar
+//! and veil are never part of the capture.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -18,8 +19,11 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::{InvalidateRect, ScreenToClient, ValidateRect};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
+    ScreenToClient, ValidateRect,
+};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -38,7 +42,10 @@ use crate::theme::Rgba;
 use crate::{i18n, panel, state, storage};
 
 const CLASS: PCWSTR = w!("clipo.recordbar");
-const TIMER: usize = 1;
+const DIM_CLASS: PCWSTR = w!("clipo.recorddim");
+const TIMER_ANIM: usize = 1;
+const TIMER_POLL: usize = 2;
+const TIMER_REC: usize = 3;
 const HOTKEY_ESC: i32 = 0x71A1;
 const HOTKEY_ENTER: i32 = 0x71A2;
 const WM_RECORD_START: u32 = WM_APP + 11;
@@ -141,6 +148,18 @@ struct BarWindow {
     pressed: Option<ReadyHit>,
     stop_hover: bool,
     stop_pressed: bool,
+    // Animations, all 0..=1.
+    open_t: f32,
+    mic_t: f32,
+    audio_t: f32,
+    hover_t: f32,
+    popup_t: f32,
+    anim_armed: bool,
+    anim_last: Instant,
+}
+
+struct DimOverlay {
+    hwnd: HWND,
 }
 
 struct Recorder {
@@ -155,8 +174,19 @@ struct RecInfo {
     size_bytes: u64,
 }
 
+#[derive(Clone, Copy)]
+struct ReadyAnim {
+    mic_t: f32,
+    audio_t: f32,
+    hover_t: f32,
+    popup_t: f32,
+}
+
+static FINE_TIMER: AtomicBool = AtomicBool::new(false);
+
 thread_local! {
     static RECORDER: RefCell<Option<Recorder>> = const { RefCell::new(None) };
+    static DIM_OVERLAY: RefCell<Option<DimOverlay>> = const { RefCell::new(None) };
 }
 
 fn with_rec<R>(f: impl FnOnce(&mut Recorder) -> R) -> R {
@@ -170,6 +200,175 @@ fn with_rec<R>(f: impl FnOnce(&mut Recorder) -> R) -> R {
         }
         f(guard.as_mut().expect("recorder state"))
     })
+}
+
+fn fine_timer(on: bool) {
+    let was = FINE_TIMER.swap(on, Ordering::Relaxed);
+    unsafe {
+        if on && !was {
+            let _ = windows::Win32::Media::timeBeginPeriod(1);
+        } else if !on && was {
+            let _ = windows::Win32::Media::timeEndPeriod(1);
+        }
+    }
+}
+
+/// Exponential approach toward `target`; true while still moving.
+fn smooth(cur: &mut f32, target: f32, rate: f32, dt: f32) -> bool {
+    let diff = target - *cur;
+    if diff.abs() < 0.0015 {
+        *cur = target;
+        return false;
+    }
+    *cur += diff * (1.0 - (-rate * dt).exp());
+    if (*cur - target).abs() < 0.0015 {
+        *cur = target;
+        return false;
+    }
+    true
+}
+
+fn arm_anim(hwnd: HWND) {
+    let armed = RECORDER.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(bar) = guard.as_mut().and_then(|r| r.bar.as_mut()) else {
+            return false;
+        };
+        if bar.anim_armed {
+            return false;
+        }
+        bar.anim_armed = true;
+        bar.anim_last = Instant::now();
+        true
+    });
+    if armed {
+        fine_timer(true);
+        unsafe {
+            SetTimer(Some(hwnd), TIMER_ANIM, 15, None);
+        }
+    }
+}
+
+fn stop_anim(hwnd: HWND) {
+    RECORDER.with(|cell| {
+        if let Some(bar) = cell.borrow_mut().as_mut().and_then(|r| r.bar.as_mut()) {
+            if bar.hwnd == hwnd {
+                bar.anim_armed = false;
+            }
+        }
+    });
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+    }
+    fine_timer(false);
+}
+
+fn anim_tick(hwnd: HWND) {
+    let settings = state::with(|s| s.settings.clone());
+    let still = RECORDER.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(rec) = guard.as_mut() else {
+            return false;
+        };
+        let Some(bar) = rec.bar.as_mut() else {
+            return false;
+        };
+        if bar.hwnd != hwnd {
+            return false;
+        }
+        let now = Instant::now();
+        let dt = now
+            .duration_since(bar.anim_last)
+            .as_secs_f32()
+            .clamp(0.001, 0.05);
+        bar.anim_last = now;
+        let mut active = false;
+        active |= smooth(&mut bar.open_t, 1.0, 15.0, dt);
+        active |= smooth(
+            &mut bar.mic_t,
+            if settings.record_mic { 1.0 } else { 0.0 },
+            20.0,
+            dt,
+        );
+        active |= smooth(
+            &mut bar.audio_t,
+            if settings.record_system_audio { 1.0 } else { 0.0 },
+            20.0,
+            dt,
+        );
+        let hover_target = match &rec.phase {
+            Phase::Ready(_) => {
+                if bar.hover.is_some() {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Phase::Recording(_) => {
+                if bar.stop_hover {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Phase::Idle => 0.0,
+        };
+        active |= smooth(&mut bar.hover_t, hover_target, 18.0, dt);
+        let popup_target = match &rec.phase {
+            Phase::Ready(ready) if ready.popup.is_some() => 1.0,
+            _ => 0.0,
+        };
+        active |= smooth(&mut bar.popup_t, popup_target, 20.0, dt);
+        active
+    });
+    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
+    if !still {
+        RECORDER.with(|cell| {
+            if let Some(bar) = cell.borrow_mut().as_mut().and_then(|r| r.bar.as_mut()) {
+                if bar.hwnd == hwnd {
+                    bar.anim_armed = false;
+                }
+            }
+        });
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_ANIM);
+        }
+        fine_timer(false);
+    }
+}
+
+/// Re-enumerate audio endpoints while the ready bar is open, so plugging in
+/// headphones updates an already-open device list too.
+fn poll_devices() {
+    let ready = RECORDER.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .is_some_and(|r| matches!(r.phase, Phase::Ready(_)))
+    });
+    if !ready {
+        return;
+    }
+    let mic = audio::devices(Source::Microphone);
+    let audio = audio::devices(Source::SystemAudio);
+    let changed = RECORDER.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let Some(rec) = guard.as_mut() else {
+            return false;
+        };
+        let Phase::Ready(ready) = &mut rec.phase else {
+            return false;
+        };
+        if ready.mic == mic && ready.audio == audio {
+            false
+        } else {
+            ready.mic = mic;
+            ready.audio = audio;
+            true
+        }
+    });
+    if changed {
+        refresh_ready_window(false);
+    }
 }
 
 /// True while a recording is being encoded.
@@ -240,6 +439,7 @@ fn show_ready() {
     }
     let mic = audio::devices(Source::Microphone);
     let audio = audio::devices(Source::SystemAudio);
+    let settings = state::with(|s| s.settings.clone());
     with_rec(|rec| {
         rec.phase = Phase::Ready(Ready {
             monitor: monitor.clone(),
@@ -247,9 +447,25 @@ fn show_ready() {
             audio,
             popup: None,
         });
+        if let Some(bar) = rec.bar.as_mut() {
+            bar.open_t = 0.0;
+            bar.mic_t = if settings.record_mic { 1.0 } else { 0.0 };
+            bar.audio_t = if settings.record_system_audio { 1.0 } else { 0.0 };
+            bar.hover_t = 0.0;
+            bar.popup_t = 0.0;
+            bar.hover = None;
+            bar.pressed = None;
+        }
     });
+    show_dim(&monitor);
     refresh_ready_window(true);
     register_ready_hotkeys();
+    if let Some(hwnd) = bar_hwnd() {
+        unsafe {
+            SetTimer(Some(hwnd), TIMER_POLL, 400, None);
+        }
+        arm_anim(hwnd);
+    }
     panel::refresh();
     crate::controller::trace(&format!(
         "record: ready on monitor {:?} (mic devices {}, audio devices {})",
@@ -285,6 +501,7 @@ fn cancel_ready() {
         }
     });
     if was_ready {
+        hide_dim();
         if let Some(hwnd) = hwnd {
             hide_bar(hwnd);
         }
@@ -330,7 +547,6 @@ fn refresh_ready_window(show: bool) {
         };
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, px_w, px_h, flags);
         bar_affinity(hwnd);
-        let _ = KillTimer(Some(hwnd), TIMER);
         if show {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
@@ -398,10 +614,12 @@ fn ready_click(hwnd: HWND, hit: ReadyHit) {
     match hit {
         ReadyHit::MicToggle => {
             update_saved(|s| s.record_mic = !s.record_mic);
+            arm_anim(hwnd);
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
         ReadyHit::AudioToggle => {
             update_saved(|s| s.record_system_audio = !s.record_system_audio);
+            arm_anim(hwnd);
             let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
         }
         ReadyHit::MicSelect | ReadyHit::AudioSelect => {
@@ -421,6 +639,9 @@ fn ready_click(hwnd: HWND, hit: ReadyHit) {
                     if let Phase::Ready(ready) = &mut rec.phase {
                         ready.popup = None;
                     }
+                    if let Some(bar) = rec.bar.as_mut() {
+                        bar.popup_t = 0.0;
+                    }
                 });
             } else {
                 // Refresh the endpoint list when the menu opens, so a device
@@ -437,8 +658,12 @@ fn ready_click(hwnd: HWND, hit: ReadyHit) {
                             PopupKind::Audio => ready.audio = refreshed,
                         }
                     }
+                    if let Some(bar) = rec.bar.as_mut() {
+                        bar.popup_t = 0.0;
+                    }
                 });
             }
+            arm_anim(hwnd);
             post_to_bar(hwnd, WM_REFRESH_READY);
         }
         ReadyHit::Start => post_to_bar(hwnd, WM_RECORD_START),
@@ -477,6 +702,9 @@ fn ready_click(hwnd: HWND, hit: ReadyHit) {
             with_rec(|rec| {
                 if let Phase::Ready(ready) = &mut rec.phase {
                     ready.popup = None;
+                }
+                if let Some(bar) = rec.bar.as_mut() {
+                    bar.popup_t = 0.0;
                 }
             });
             post_to_bar(hwnd, WM_REFRESH_READY);
@@ -518,6 +746,14 @@ fn begin_recording() {
         mic_device: settings.record_mic_device.clone(),
         audio_device: settings.record_output_device.clone(),
     };
+    // Take the dim overlay off screen before the capture worker starts so it
+    // can never end up in a frame.
+    hide_dim();
+    if let Some(hwnd) = bar_hwnd() {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_POLL);
+        }
+    }
     let handle = std::thread::spawn(move || {
         worker(worker_path, hmon, include_cursor, audio_cfg, worker_stop)
     });
@@ -556,6 +792,9 @@ fn show_recording_bar(monitor: &Monitor) {
         bar.pressed = None;
         bar.stop_hover = false;
         bar.stop_pressed = false;
+        bar.open_t = 1.0;
+        bar.hover_t = 0.0;
+        bar.popup_t = 0.0;
         bar.renderer.set_dpi(scale * 96.0);
         bar.renderer.resize(px_w as u32, px_h as u32);
         let x = monitor.rect.x + (monitor.rect.w - px_w) / 2;
@@ -577,7 +816,9 @@ fn show_recording_bar(monitor: &Monitor) {
         );
         bar_affinity(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        SetTimer(Some(hwnd), TIMER, 100, None);
+        stop_anim(hwnd);
+        let _ = KillTimer(Some(hwnd), TIMER_POLL);
+        SetTimer(Some(hwnd), TIMER_REC, 100, None);
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
 }
@@ -599,6 +840,7 @@ fn stop_recording(silent: bool) {
     let Some(recording) = taken else {
         return;
     };
+    hide_dim();
     let hwnd = bar_hwnd();
     if let Some(hwnd) = hwnd {
         hide_bar(hwnd);
@@ -732,6 +974,13 @@ fn ensure_bar() -> Option<HWND> {
                 pressed: None,
                 stop_hover: false,
                 stop_pressed: false,
+                open_t: 1.0,
+                mic_t: 0.0,
+                audio_t: 1.0,
+                hover_t: 0.0,
+                popup_t: 0.0,
+                anim_armed: false,
+                anim_last: Instant::now(),
             });
         });
         Some(hwnd)
@@ -747,9 +996,105 @@ fn bar_affinity(hwnd: HWND) {
 }
 
 fn hide_bar(hwnd: HWND) {
+    stop_anim(hwnd);
     unsafe {
-        let _ = KillTimer(Some(hwnd), TIMER);
+        let _ = KillTimer(Some(hwnd), TIMER_POLL);
+        let _ = KillTimer(Some(hwnd), TIMER_REC);
         let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+fn ensure_dim() -> Option<HWND> {
+    if let Some(hwnd) = DIM_OVERLAY.with(|cell| cell.borrow().as_ref().map(|d| d.hwnd)) {
+        return Some(hwnd);
+    }
+    unsafe {
+        let hinstance = GetModuleHandleW(None).ok()?;
+        static REGISTERED: std::sync::Once = std::sync::Once::new();
+        REGISTERED.call_once(|| {
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(dim_wndproc),
+                hInstance: hinstance.into(),
+                lpszClassName: DIM_CLASS,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+        });
+        let created = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE,
+            DIM_CLASS,
+            &HSTRING::from("clipo dim"),
+            WS_POPUP,
+            0,
+            0,
+            100,
+            100,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        );
+        let Ok(hwnd) = created else {
+            return None;
+        };
+        DIM_OVERLAY.with(|cell| {
+            *cell.borrow_mut() = Some(DimOverlay { hwnd });
+        });
+        Some(hwnd)
+    }
+}
+
+/// A live black veil over the monitor behind the ready bar. It is not a
+/// screenshot, so whatever plays behind it keeps moving.
+fn show_dim(monitor: &Monitor) {
+    let Some(hwnd) = ensure_dim() else { return };
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            monitor.rect.x,
+            monitor.rect.y,
+            monitor.rect.w,
+            monitor.rect.h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 140, LWA_ALPHA);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+
+fn hide_dim() {
+    let hwnd = DIM_OVERLAY.with(|cell| cell.borrow().as_ref().map(|d| d.hwnd));
+    if let Some(hwnd) = hwnd {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+extern "system" fn dim_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut ps);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let brush = CreateSolidBrush(COLORREF(0));
+                let _ = FillRect(dc, &rc, brush);
+                let _ = DeleteObject(brush.into());
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            // Swallow clicks on the dimmed area so they do not reach the app
+            // underneath while the recording bar is open.
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => LRESULT(0),
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
     }
 }
 
@@ -851,13 +1196,21 @@ fn paint_bar(hwnd: HWND) {
         if bar.hwnd != hwnd {
             return;
         }
+        let window_alpha = (bar.open_t.clamp(0.0, 1.0) * 255.0).round() as u8;
+        bar.renderer.set_window_alpha(window_alpha);
         match phase {
             Phase::Idle => {}
             Phase::Ready(ready) => {
                 let monitor_dip_w = ready.monitor.rect.w as f32 / ready.monitor.scale();
                 let metrics = ready_metrics(&mut bar.renderer, monitor_dip_w);
                 let hover = bar.hover;
-                let (hits, _) = draw_ready(&mut bar.renderer, ready, &settings, &metrics, hover);
+                let anim = ReadyAnim {
+                    mic_t: bar.mic_t,
+                    audio_t: bar.audio_t,
+                    hover_t: bar.hover_t,
+                    popup_t: bar.popup_t,
+                };
+                let hits = draw_ready(&mut bar.renderer, ready, &settings, &metrics, hover, anim);
                 bar.hits = hits;
             }
             Phase::Recording(recording) => {
@@ -866,6 +1219,7 @@ fn paint_bar(hwnd: HWND) {
                     recording,
                     bar.stop_hover,
                     bar.stop_pressed,
+                    bar.hover_t,
                 );
             }
         }
@@ -882,8 +1236,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 LRESULT(0)
             }
             WM_TIMER => {
-                if wparam.0 == TIMER {
-                    tick(hwnd);
+                match wparam.0 {
+                    TIMER_ANIM => anim_tick(hwnd),
+                    TIMER_POLL => poll_devices(),
+                    TIMER_REC => tick(hwnd),
+                    _ => {}
                 }
                 LRESULT(0)
             }
@@ -900,6 +1257,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                             with_rec(|rec| {
                                 if let Phase::Ready(ready) = &mut rec.phase {
                                     ready.popup = None;
+                                }
+                                if let Some(bar) = rec.bar.as_mut() {
+                                    bar.popup_t = 0.0;
                                 }
                             });
                             post_to_bar(hwnd, WM_REFRESH_READY);
@@ -928,19 +1288,30 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                         Phase::Ready(_) => {
                             let hit = hit_at_ready(bar, x, y);
                             let changed = bar.hover != hit;
-                            bar.hover = hit;
+                            if changed {
+                                bar.hover = hit;
+                                if hit.is_some() {
+                                    bar.hover_t = 0.0;
+                                }
+                            }
                             changed
                         }
                         Phase::Recording(_) => {
                             let over = STOP_RECT_DIPS.contains(x, y);
                             let changed = bar.stop_hover != over;
-                            bar.stop_hover = over;
+                            if changed {
+                                bar.stop_hover = over;
+                                if over {
+                                    bar.hover_t = 0.0;
+                                }
+                            }
                             changed
                         }
                         Phase::Idle => false,
                     }
                 });
                 if changed {
+                    arm_anim(hwnd);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
@@ -1104,22 +1475,16 @@ fn draw_key_chip(renderer: &mut Renderer, rect: Rect, text: &str) {
     );
 }
 
-fn draw_switch(renderer: &mut Renderer, rect: Rect, on: bool) {
-    renderer.fill_round(
-        rect,
-        rect.height() / 2.0,
-        if on { ACCENT } else { SWITCH_OFF },
-    );
+fn draw_switch(renderer: &mut Renderer, rect: Rect, t: f32) {
+    let t = t.clamp(0.0, 1.0);
+    renderer.fill_round(rect, rect.height() / 2.0, SWITCH_OFF.mix(ACCENT, t));
     let knob = rect.height() - 4.0;
-    let knob_x = if on {
-        rect.right - knob - 2.0
-    } else {
-        rect.left + 2.0
-    };
+    let travel = (rect.width() - knob - 4.0).max(0.0);
+    let knob_x = rect.left + 2.0 + travel * t;
     renderer.fill_round(
         Rect::new(knob_x, rect.top + 2.0, knob, knob),
         knob / 2.0,
-        if on { TEXT } else { KNOB_OFF },
+        KNOB_OFF.mix(TEXT, t),
     );
 }
 
@@ -1154,13 +1519,13 @@ fn draw_selector(
     empty: bool,
     open: bool,
     hovered: bool,
+    hover_t: f32,
 ) {
+    let hover = if hovered { hover_t.clamp(0.0, 1.0) } else { 0.0 };
     let bg = if open {
         KEY_ACTIVE
-    } else if hovered {
-        Rgba::rgb(0x3B3338)
     } else {
-        KEY_BG
+        KEY_BG.mix(Rgba::rgb(0x3B3338), hover)
     };
     renderer.fill_round(rect, 8.0, bg);
     let font = selector_font();
@@ -1252,7 +1617,8 @@ fn draw_ready(
     settings: &storage::Settings,
     m: &ReadyMetrics,
     hover: Option<ReadyHit>,
-) -> (Vec<(ReadyHit, Rect)>, ()) {
+    anim: ReadyAnim,
+) -> Vec<(ReadyHit, Rect)> {
     let mut hits = Vec::new();
     let mid = BAR_H / 2.0;
     renderer.begin();
@@ -1268,7 +1634,7 @@ fn draw_ready(
 
     // Microphone group.
     let mic_switch = Rect::new(x, mid - SWITCH_H / 2.0, SWITCH_W, SWITCH_H);
-    draw_switch(renderer, mic_switch, settings.record_mic);
+    draw_switch(renderer, mic_switch, anim.mic_t);
     hits.push((
         ReadyHit::MicToggle,
         Rect::new(x - 4.0, mid - 14.0, SWITCH_W + 8.0, 28.0),
@@ -1278,7 +1644,7 @@ fn draw_ready(
         "mic",
         Rect::new(x, mid - ICON / 2.0, ICON, ICON),
         ICON,
-        if settings.record_mic { TEXT } else { DIM },
+        DIM.mix(TEXT, anim.mic_t),
     );
     x += ICON + GAP_ICON;
     draw_label(
@@ -1287,7 +1653,7 @@ fn draw_ready(
         &label_font(),
         x,
         mid,
-        if settings.record_mic { LABEL } else { DIM },
+        DIM.mix(LABEL, anim.mic_t),
     );
     x += m.mic_label_w + GAP_LABEL;
     let mic_sel = Rect::new(x, mid - SELECT_H / 2.0, m.select_w, SELECT_H);
@@ -1303,6 +1669,7 @@ fn draw_ready(
         ready.mic.devices.is_empty(),
         ready.popup == Some(PopupKind::Mic),
         hover == Some(ReadyHit::MicSelect),
+        anim.hover_t,
     );
     hits.push((ReadyHit::MicSelect, mic_sel));
     x += m.select_w;
@@ -1310,7 +1677,7 @@ fn draw_ready(
 
     // System audio group.
     let audio_switch = Rect::new(x, mid - SWITCH_H / 2.0, SWITCH_W, SWITCH_H);
-    draw_switch(renderer, audio_switch, settings.record_system_audio);
+    draw_switch(renderer, audio_switch, anim.audio_t);
     hits.push((
         ReadyHit::AudioToggle,
         Rect::new(x - 4.0, mid - 14.0, SWITCH_W + 8.0, 28.0),
@@ -1320,11 +1687,7 @@ fn draw_ready(
         "volume-2",
         Rect::new(x, mid - ICON / 2.0, ICON, ICON),
         ICON,
-        if settings.record_system_audio {
-            TEXT
-        } else {
-            DIM
-        },
+        DIM.mix(TEXT, anim.audio_t),
     );
     x += ICON + GAP_ICON;
     draw_label(
@@ -1333,11 +1696,7 @@ fn draw_ready(
         &label_font(),
         x,
         mid,
-        if settings.record_system_audio {
-            LABEL
-        } else {
-            DIM
-        },
+        DIM.mix(LABEL, anim.audio_t),
     );
     x += m.audio_label_w + GAP_LABEL;
     let audio_sel = Rect::new(x, mid - SELECT_H / 2.0, m.select_w, SELECT_H);
@@ -1353,6 +1712,7 @@ fn draw_ready(
         ready.audio.devices.is_empty(),
         ready.popup == Some(PopupKind::Audio),
         hover == Some(ReadyHit::AudioSelect),
+        anim.hover_t,
     );
     hits.push((ReadyHit::AudioSelect, audio_sel));
     x += m.select_w;
@@ -1360,15 +1720,12 @@ fn draw_ready(
 
     // Start + Enter.
     let start_rect = Rect::new(x, mid - 16.0, m.start_w, 32.0);
-    renderer.fill_round(
-        start_rect,
-        16.0,
-        if hover == Some(ReadyHit::Start) {
-            ACCENT_HOVER
-        } else {
-            ACCENT
-        },
-    );
+    let start_hover = if hover == Some(ReadyHit::Start) {
+        anim.hover_t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    renderer.fill_round(start_rect, 16.0, ACCENT.mix(ACCENT_HOVER, start_hover));
     renderer.icon(
         "play",
         Rect::new(start_rect.left + 12.0, mid - 6.5, 13.0, 13.0),
@@ -1394,11 +1751,12 @@ fn draw_ready(
     let esc_rect = Rect::new(x, mid - CHIP_H / 2.0, m.esc_w, CHIP_H);
     draw_key_chip(renderer, esc_rect, "Esc");
     x += m.esc_w + GAP_CHIP;
-    let cancel_color = if hover == Some(ReadyHit::Cancel) {
-        TEXT
+    let cancel_hover = if hover == Some(ReadyHit::Cancel) {
+        anim.hover_t.clamp(0.0, 1.0)
     } else {
-        LABEL
+        0.0
     };
+    let cancel_color = LABEL.mix(TEXT, cancel_hover);
     let cancel_w = draw_label(
         renderer,
         &i18n::t("record_bar.cancel"),
@@ -1417,8 +1775,10 @@ fn draw_ready(
         ),
     ));
 
-    // Device list popup.
+    // Device list popup, fading and sliding down when opened.
     if let Some(kind) = ready.popup {
+        let popup_t = anim.popup_t.clamp(0.0, 1.0);
+        let tint = |c: Rgba| c.alpha(c.a * popup_t);
         let (devices, default_id, saved) = match kind {
             PopupKind::Mic => (
                 &ready.mic.devices,
@@ -1439,14 +1799,14 @@ fn draw_ready(
             PopupKind::Audio => audio_sel.right - popup_w,
         };
         let left = anchor_left.clamp(8.0, (m.bar_w - popup_w - 8.0).max(8.0));
-        let top = BAR_H + POPUP_GAP;
+        let top = BAR_H + POPUP_GAP + (1.0 - popup_t) * 6.0;
         let card = Rect::new(left, top, popup_w, popup_h);
         renderer.fill_round(
             Rect::new(card.left - 1.0, card.top - 1.0, card.width() + 2.0, card.height() + 2.0),
             13.0,
-            RING,
+            tint(RING),
         );
-        renderer.fill_round(card, 12.0, HINT_BG);
+        renderer.fill_round(card, 12.0, tint(HINT_BG));
 
         let saved_valid = !saved.trim().is_empty() && devices.iter().any(|d| d.id == saved);
         let selected_id = if saved_valid { Some(saved) } else { None };
@@ -1465,7 +1825,8 @@ fn draw_ready(
                 POPUP_ROW - 2.0,
             );
             if hover == Some(ReadyHit::Device(index)) {
-                renderer.fill_round(row, 8.0, KEY_BG);
+                let hover_amt = anim.hover_t.clamp(0.0, 1.0);
+                renderer.fill_round(row, 8.0, tint(KEY_BG).alpha(popup_t * hover_amt * 0.9));
             }
             let (raw, selected) = if index == 0 {
                 (default_label.as_str(), default_selected)
@@ -1484,7 +1845,7 @@ fn draw_ready(
                     w + 1.0,
                     h + 1.0,
                 ),
-                TEXT,
+                tint(TEXT),
             );
             if selected {
                 renderer.icon(
@@ -1496,7 +1857,7 @@ fn draw_ready(
                         14.0,
                     ),
                     14.0,
-                    ACCENT,
+                    tint(ACCENT),
                 );
             }
             hits.push((ReadyHit::Device(index), row));
@@ -1504,10 +1865,16 @@ fn draw_ready(
     }
 
     renderer.end();
-    (hits, ())
+    hits
 }
 
-fn draw_recording(renderer: &mut Renderer, recording: &Recording, stop_hover: bool, stop_pressed: bool) {
+fn draw_recording(
+    renderer: &mut Renderer,
+    recording: &Recording,
+    stop_hover: bool,
+    stop_pressed: bool,
+    hover_t: f32,
+) {
     let mid = BAR_H / 2.0;
     renderer.begin();
     renderer.clear(Rgba::transparent());
@@ -1529,12 +1896,15 @@ fn draw_recording(renderer: &mut Renderer, recording: &Recording, stop_hover: bo
         TEXT,
     );
 
+    let stop_hover_amt = if stop_hover {
+        hover_t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let stop_color = if stop_pressed {
         ACCENT
-    } else if stop_hover {
-        ACCENT_HOVER
     } else {
-        ACCENT
+        ACCENT.mix(ACCENT_HOVER, stop_hover_amt)
     };
     renderer.fill_round(STOP_RECT_DIPS, 15.0, stop_color);
     renderer.icon(
