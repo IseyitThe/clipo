@@ -100,7 +100,7 @@
   "settings.sound_volume": "Volume",
   "settings.show_toast": "Show notification",
   "settings.history_limit": "History limit",
-  "settings.history_limit.hint": "How many captures can stay in save folder",
+  "settings.history_limit.hint": "How many captures stay in history",
   "settings.auto_delete": "Auto-delete old screenshots",
   "settings.retention": "Delete after",
   "settings.retention.days": "{n} days",

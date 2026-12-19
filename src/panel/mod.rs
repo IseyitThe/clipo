@@ -1336,12 +1336,13 @@ fn draw_settings(
     ry += 54.0;
 
     let row = Rect::new(col.left, ry, col.width(), 54.0);
-    setting_row(
+    setting_row_reserved(
         ui,
         row,
         &i18n::t("settings.history_limit"),
         Some(&i18n::t("settings.history_limit.hint")),
         true,
+        124.0,
     );
     stepper(
         ui,
@@ -1839,22 +1840,55 @@ fn card(ui: &mut Ui<'_, Hit>, content: Rect, y: f32, rows: &[f32]) -> Rect {
 }
 
 fn setting_row(ui: &mut Ui<'_, Hit>, row: Rect, label: &str, hint: Option<&str>, divider: bool) {
+    setting_row_reserved(ui, row, label, hint, divider, 100.0);
+}
+
+/// Same as `setting_row`, but leaves `hint_reserve` px free on the right for
+/// a wider control (a stepper) so long hints cannot run underneath it.
+fn setting_row_reserved(
+    ui: &mut Ui<'_, Hit>,
+    row: Rect,
+    label: &str,
+    hint: Option<&str>,
+    divider: bool,
+    hint_reserve: f32,
+) {
     let label_y = if hint.is_some() { 10.0 } else { 18.0 };
     ui.text(
         label,
         Font::new(TEXT_FAMILY, 12.5),
-        row.at(4.0, label_y, row.width() - 120.0, 18.0),
+        row.at(4.0, label_y, (row.width() - 120.0).max(40.0), 18.0),
         ui.p.text,
     );
     if let Some(hint) = hint {
-        let mut short = hint.to_string();
-        if short.chars().count() > 46 {
-            short = short.chars().take(44).collect::<String>() + "…";
-        }
+        let max_w = (row.width() - hint_reserve).max(40.0);
+        let font = Font::new(TEXT_FAMILY, 10.5);
+        let (measured, _) = ui.r.measure(hint, &font, 10_000.0);
+        let shown = if measured <= max_w {
+            hint.to_string()
+        } else {
+            let chars: Vec<char> = hint.chars().collect();
+            let mut lo = 0usize;
+            let mut hi = chars.len();
+            while lo < hi {
+                let mid = (lo + hi + 1) / 2;
+                let mut candidate: String = chars[..mid].iter().collect();
+                candidate.push('…');
+                let (w, _) = ui.r.measure(&candidate, &font, 10_000.0);
+                if w <= max_w {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            let mut out: String = chars[..lo].iter().collect();
+            out.push('…');
+            out
+        };
         ui.text(
-            &short,
-            Font::new(TEXT_FAMILY, 10.5),
-            row.at(4.0, 29.0, row.width() - 100.0, 16.0),
+            &shown,
+            font,
+            row.at(4.0, 29.0, max_w, 16.0),
             ui.p.text_faint,
         );
     }

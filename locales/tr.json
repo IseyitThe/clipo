@@ -100,7 +100,7 @@
   "settings.sound_volume": "Ses düzeyi",
   "settings.show_toast": "Bildirim göster",
   "settings.history_limit": "Geçmiş sınırı",
-  "settings.history_limit.hint": "Klasörde bulunabilecek maksimum görüntü sayısı",
+  "settings.history_limit.hint": "Geçmişte kalacak görüntü sayısı",
   "settings.auto_delete": "Eski ekran görüntülerini otomatik sil",
   "settings.retention": "Silme süresi",
   "settings.retention.days": "{n} gün",
