@@ -1,7 +1,7 @@
 <h1 align="center">clipo</h1>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.2.0-black?style=flat-square" alt="Version 0.2.0"></a>
+  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.3.0-black?style=flat-square" alt="Version 0.3.0"></a>
   <a href="https://github.com/alper-dev/clipo"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat-square" alt="Windows 10 and 11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT licence"></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square" alt="Built with Rust"></a>
@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.2.0-111111?style=for-the-badge" alt="Download for Windows"></a>
+  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.3.0-111111?style=for-the-badge" alt="Download for Windows"></a>
 </p>
 
 <p align="center">
@@ -24,10 +24,10 @@
 
 - **`F10`** freezes the screen. Drag an area, click a window, or right click for full screen.
 - **Quick editor:** pen, arrow, rectangle, text and blur (pixelate, Gaussian with adjustable density, frosted). Rounded toolbar, movable crop, resize handles.
-- **Output:** clipboard and/or file, PNG or JPEG, recent thumbnails, optional auto-delete of old screenshots and recordings.
+- **Output:** clipboard and/or file, PNG or JPEG, recent thumbnails, saved image and video size totals, optional auto-delete of old screenshots and recordings.
 - **Native and quiet:** Direct2D panel, ~12 MB idle, 0% CPU. English and Turkish.
 - **Simple setup:** small per-user installer, no admin, silent GitHub updates.
-- **Screen recording:** `F9` dims the monitor live and opens a bar to pick microphone and system audio devices (or turn them off), output resolution (720p, 1080p, …) and frame rate (30 or 60 fps), then Start records that monitor to an H.264 + AAC MP4. Enter starts, Esc cancels, F9 stops.
+- **Screen recording:** `F9` dims the monitor live and opens a bar to pick microphone and system audio devices (or turn them off), output resolution (native or lower standard heights such as 1080p, 720p, 480p) and frame rate (30 or 60 fps), then Start records that monitor to an H.264 + AAC MP4. Enter starts, Esc cancels, F9 stops.
 
 <p align="center">
   <img src="docs/screenshots/panel.png" alt="clipo panel" width="215">
@@ -81,7 +81,7 @@ Other settings: language (EN/TR), theme (System/Dark/Light), Start with Windows,
 <details>
 <summary><b>Download, build and installer</b></summary>
 
-Download `clipo-setup-0.2.0.exe` from [Releases](https://github.com/alper-dev/clipo/releases). It installs per user to `%LOCALAPPDATA%\Programs\clipo`, creates a Start Menu shortcut and an Apps & Features entry. Start with Windows and launch-after-install are on by default. No admin prompt.
+Download `clipo-setup-0.3.0.exe` from [Releases](https://github.com/alper-dev/clipo/releases). It installs per user to `%LOCALAPPDATA%\Programs\clipo`, creates a Start Menu shortcut and an Apps & Features entry. Start with Windows and launch-after-install are on by default. No admin prompt.
 
 Build from source (Rust edition 2024, MSVC build tools, Windows SDK with `rc.exe`, PowerShell):
 
