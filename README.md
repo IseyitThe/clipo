@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.3.0-111111?style=for-the-badge" alt="Download for Windows"></a>
+  <a href="https://github.com/alper-dev/clipo/releases/latest/download/clipo-setup-0.3.0.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.3.0-111111?style=for-the-badge" alt="Download for Windows"></a>
 </p>
 
 <p align="center">
