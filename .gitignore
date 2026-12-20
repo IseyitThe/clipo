@@ -19,6 +19,9 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 
+# Agent notes
+AGENTS.md
+
 # Full source fonts: only the embedded subsets are tracked.
 assets/fonts/lucide.ttf
 assets/fonts/Outfit\[wght\].ttf
