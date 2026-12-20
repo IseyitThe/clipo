@@ -22,6 +22,8 @@
   "panel.fullscreen": "Tam ekran",
   "panel.fullscreen_hint": "Monitörün tamamını yakala",
   "panel.recent": "Son görüntüler",
+  "panel.images": "Görseller",
+  "panel.videos": "Videolar",
   "panel.empty": "Henüz bir görüntü yok",
   "panel.empty_hint": "İlk görüntü için {hotkey} tuşuna bas",
   "panel.settings": "Ayarlar",

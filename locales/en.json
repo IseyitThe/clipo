@@ -22,6 +22,8 @@
   "panel.fullscreen": "Full screen",
   "panel.fullscreen_hint": "Capture the whole monitor",
   "panel.recent": "Recent",
+  "panel.images": "Images",
+  "panel.videos": "Videos",
   "panel.empty": "Nothing captured yet",
   "panel.empty_hint": "Press {hotkey} to take your first screenshot",
   "panel.settings": "Settings",

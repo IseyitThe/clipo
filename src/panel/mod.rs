@@ -154,6 +154,9 @@ pub struct Panel {
     /// Last position/size given to SetWindowPos, so idle animation ticks do
     /// not re-place the layered window for nothing.
     placed: (i32, i32, i32, i32),
+    /// Cached (images, videos) bytes for the Home footer; cleared on repaint
+    /// triggers so changes to the folder, pattern or files show up.
+    saved_sizes: Option<(u64, u64)>,
     listening: Option<Bind>,
     /// A confirmation card is open for settings or key bindings reset.
     confirm: Option<Confirm>,
@@ -227,6 +230,7 @@ pub fn show() {
             panel.last_tick = Instant::now();
             panel.anims = ui::Anims::new();
             panel.confirm = None;
+            panel.saved_sizes = None;
         }
     });
 
@@ -392,6 +396,7 @@ impl Panel {
             hidden_at: Instant::now() - std::time::Duration::from_secs(60),
             base,
             placed: (i32::MIN, i32::MIN, 0, 0),
+            saved_sizes: None,
             listening: None,
             confirm: None,
         })
@@ -481,6 +486,13 @@ impl Panel {
         } else {
             Vec::new()
         };
+        let saved_sizes = if page == Page::Home {
+            *self
+                .saved_sizes
+                .get_or_insert_with(crate::retention::saved_sizes)
+        } else {
+            (0, 0)
+        };
 
         let content_height = {
             let mut ui = Ui {
@@ -498,6 +510,7 @@ impl Panel {
                         root,
                         &history,
                         &thumbs,
+                        saved_sizes,
                         root.height(),
                         self.logo.as_ref(),
                         self.logo_width,
@@ -672,7 +685,12 @@ fn set_listening(binding: Option<Bind>) {
 }
 
 fn invalidate() {
-    let hwnd = PANEL.with(|c| c.borrow().as_ref().map(|p| p.hwnd));
+    let hwnd = PANEL.with(|c| {
+        c.borrow_mut().as_mut().map(|p| {
+            p.saved_sizes = None;
+            p.hwnd
+        })
+    });
     if let Some(hwnd) = hwnd {
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
@@ -891,6 +909,7 @@ fn draw_home(
     root: Rect,
     history: &[(String, u32, u32, storage::HistoryKind, Option<u32>, u64)],
     thumbs: &[Option<ID2D1Bitmap>],
+    saved_sizes: (u64, u64),
     height: f32,
     logo: Option<&ID2D1Bitmap>,
     logo_width: f32,
@@ -1071,6 +1090,39 @@ fn draw_home(
         ui.p.text_faint,
     );
 
+    // Saved disk usage, kept apart for images and videos.
+    let (image_bytes, video_bytes) = saved_sizes;
+    let images = format!("{} {}", i18n::t("panel.images"), format_size(image_bytes));
+    let videos = format!("{} {}", i18n::t("panel.videos"), format_size(video_bytes));
+    let sep = "·";
+    let small = Font::new(TEXT_FAMILY, 10.5);
+    let (iw, _) = ui.r.measure(&images, &small, 10_000.0);
+    let (vw, _) = ui.r.measure(&videos, &small, 10_000.0);
+    let (sw, _) = ui.r.measure(sep, &small, 10_000.0);
+    let gap = 6.0;
+    let total = iw + vw + sw + gap * 2.0;
+    let mut x = (root.right - 20.0 - total).max(92.0);
+    let y = height - 30.0;
+    ui.text(
+        &images,
+        small.clone(),
+        Rect::new(x, y, iw + 1.0, 16.0),
+        ui.p.text_faint,
+    );
+    x += iw + gap;
+    ui.text(
+        sep,
+        small.clone(),
+        Rect::new(x, y, sw + 1.0, 16.0),
+        ui.p.text_faint,
+    );
+    x += sw + gap;
+    ui.text(
+        &videos,
+        small,
+        Rect::new(x, y, vw + 1.0, 16.0),
+        ui.p.text_faint,
+    );
 }
 
 /// Confirmation modal over the whole panel: dim background, a rounded card
@@ -1902,7 +1954,9 @@ fn format_duration(total_secs: u64) -> String {
 }
 
 fn format_size(bytes: u64) -> String {
-    if bytes >= 1_048_576 {
+    if bytes >= 1_073_741_824 {
+        format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
+    } else if bytes >= 1_048_576 {
         format!("{:.1} MB", bytes as f64 / 1_048_576.0)
     } else if bytes >= 1024 {
         format!("{:.0} KB", bytes as f64 / 1024.0)

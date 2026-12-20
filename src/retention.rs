@@ -49,6 +49,38 @@ pub fn sweep() {
     });
 }
 
+/// Total bytes of saved screenshots and recordings clipo itself wrote, using
+/// the same matching rule as auto retention. Returns `(images, videos)`.
+pub fn saved_sizes() -> (u64, u64) {
+    let (shots_dir, recordings_dir, pattern) = state::with(|s| {
+        (
+            s.settings.output_dir(),
+            s.settings.recordings_dir(),
+            s.settings.filename_pattern.clone(),
+        )
+    });
+    (
+        dir_bytes(&shots_dir, &pattern, MediaKind::Image),
+        dir_bytes(&recordings_dir, &pattern, MediaKind::Recording),
+    )
+}
+
+fn dir_bytes(dir: &Path, pattern: &str, kind: MediaKind) -> u64 {
+    let mut total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || !is_clipo_file(&path, pattern, kind) {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
 fn sweep_dir(dir: &Path, pattern: &str, kind: MediaKind, cutoff: SystemTime) -> bool {
     let mut removed = false;
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -166,5 +198,20 @@ mod tests {
         assert!(is_clipo_file(vid, pattern, MediaKind::Recording));
         assert!(!is_clipo_file(vid, pattern, MediaKind::Image));
         assert!(!is_clipo_file(other, pattern, MediaKind::Recording));
+    }
+
+    #[test]
+    fn sums_matching_images_and_recordings_separately() {
+        let dir = std::env::temp_dir().join(format!("clipo-size-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pattern = "clipo_{date}_{time}";
+        std::fs::write(dir.join("clipo_2026-12-20_13-00-00.png"), vec![1u8; 100]).unwrap();
+        std::fs::write(dir.join("clipo_2026-12-20_13-00-01.jpg"), vec![2u8; 50]).unwrap();
+        std::fs::write(dir.join("clipo_2026-12-20_13-00-02.mp4"), vec![3u8; 300]).unwrap();
+        std::fs::write(dir.join("other_2026-12-20_13-00-03.png"), vec![4u8; 999]).unwrap();
+        assert_eq!(dir_bytes(&dir, pattern, MediaKind::Image), 150);
+        assert_eq!(dir_bytes(&dir, pattern, MediaKind::Recording), 300);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
