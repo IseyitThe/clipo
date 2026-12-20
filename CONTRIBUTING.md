@@ -9,7 +9,7 @@ contributions are focused, tested and kind to the size and speed of the app.
   no extra runtime. The app is a single Win32 process in Rust.
 - Keep it fast and quiet. The overlay must open instantly, the idle process
   should stay around 12 MB of RAM and near 0% CPU, and the release exe should
-  stay close to 1 MB.
+  stay around 1–2 MB.
 - Everything is local. No accounts, no cloud, no telemetry.
 - Support Windows 10 version 1803 and later (Windows Graphics Capture sets the
   floor) and Windows 11.
@@ -25,7 +25,7 @@ You need:
 
 ```powershell
 cargo build --release      # app -> target\release\clipo.exe
-cargo test --release       # unit tests
+cargo test --release --locked   # unit tests
 powershell -File scripts\build-installer.ps1   # dist\clipo-setup-<version>.exe
 ```
 
@@ -39,38 +39,58 @@ into `%TEMP%\clipo-dev`:
 powershell -File scripts\dev.ps1 -Action panel
 powershell -File scripts\dev.ps1 -Action settings
 powershell -File scripts\dev.ps1 -Action fullscreen
+powershell -File scripts\dev.ps1 -Action capture
 powershell -File scripts\dev-overlay.ps1
 ```
+
+There is no dev helper for the `F9` recording bar yet; drive it with the global
+`F9`/`Enter`/`Esc` keys or messages to the `clipo.recordbar` / `clipo.recorddim`
+windows.
 
 ## How the app is put together
 
 - One process, one UI thread, one message loop (`src\controller.rs`). The
-  overlay, panel, toast and installer are just windows on that thread.
+  overlay, panel, recording bar/veil and toast are windows on that thread. The
+  installer is a separate small exe.
 - Cross-window actions are posted as `Command` values (`src\app.rs`, custom
   message `WM_CLIPO`).
-- Settings and history are plain JSON in `%APPDATA%\clipo`.
+- Settings and history are plain JSON in `%APPDATA%\clipo`; screenshots go to
+  `Pictures\clipo` and recordings to `Videos\clipo`.
 - Capture uses Windows Graphics Capture + Direct3D 11 (`src\capture.rs`);
-  frames are stitched for multi-monitor crops.
+  frames are stitched for multi-monitor screenshots.
+- Screen recording (`src\record.rs`, `src\audio.rs`) records the full monitor
+  under the cursor to an H.264 + AAC MP4. `F9` opens a live dim veil and a bar
+  with microphone/system audio devices, output resolution and frame rate;
+  Start/Enter records immediately, Esc cancels, F9 stops. The bar and veil are
+  excluded with `WDA_EXCLUDEFROMCAPTURE`. Frames stay on the GPU through a ring
+  and Media Foundation hardware encoder (with CPU and software fallbacks);
+  WASAPI mic/system audio is event-driven and mixed into stereo AAC.
 - The overlay and quick editor are raw GDI (`src\overlay\`) on an offscreen
   back buffer. Strokes are anti-aliased per pixel, and the editor keeps one
   desktop copy so moving/resizing stays cheap.
-- The panel is Direct2D on a per-pixel alpha layered window, with text through
-  DirectWrite and the bundled Outfit font (`src\panel\`, `src\fonts.rs`).
+- The panel and recording bar are Direct2D on per-pixel alpha layered windows,
+  with text through DirectWrite and the bundled Outfit font (`src\panel\`,
+  `src\fonts.rs`).
 - Toasts draw with the panel's renderer (`src\toast.rs`).
 - The installer crate (`installer\`) is one binary that installs and copies
   itself as the uninstaller. It embeds `target\release\clipo.exe` at build time.
 
 When changing UI, follow the existing interaction rules:
 
-- Controls that close the overlay or accept the crop act on mouse release over
-  the control, never on press, so the release never lands on the window behind.
+- Controls that close the screenshot overlay or accept the crop act on mouse
+  release over the control, never on press, so the release never lands on the
+  window behind.
+- The recording ready bar takes foreground focus so games and other apps do not
+  receive mouse or raw input behind the dim layer; Start and Cancel restore the
+  previous window. Keep the bar and dim excluded from capture and remove the
+  dim before recording starts.
 - Settings switches toggle on click only; sliders are press-and-drag.
 - In-progress animation timers stop when everything settles.
 
 ## Code style
 
-- Run `cargo fmt` and `cargo test --release`. Build both the app and the
-  installer with zero compiler warnings.
+- Run `cargo fmt` and `cargo test --release --locked`. Build both the app and
+  the installer with zero compiler warnings.
 - Prefer small functions and the existing module boundaries; comment the
   non-obvious Win32 or animation decisions, not the obvious lines.
 - Keep user-facing strings in `locales\en.json` and `locales\tr.json` and load
@@ -119,10 +139,10 @@ Open an issue with:
 - Windows version (for example Windows 11 24H2 or Windows 10 2004)
 - display scaling and monitor setup if relevant
 - what you did, what you expected, and what happened
-- a screenshot or the capture that shows the problem, if possible
+- a screenshot or recording that shows the problem, if possible
 
-For bugs in the capture or editor flow, `%TEMP%\clipo-trace.log` often has the
-last steps clipo took.
+For bugs in the screenshot, screen recording or editor flow,
+`%TEMP%\clipo-trace.log` often has the last steps clipo took.
 
 For security problems, do not open a public issue. Use
 [private vulnerability reporting](https://github.com/alper-dev/clipo/security/advisories/new);
@@ -133,9 +153,8 @@ see [SECURITY.md](SECURITY.md).
 1. Open an issue or comment first for larger changes, so the approach can be
    agreed before you write a lot of code.
 2. Fork, create a focused branch, and keep commits scoped.
-3. Add or update tests where logic allows (`cargo test --release`), and check
-   the change in the real release build for UI work.
-4. Add a line in `CHANGELOG.md` for behaviour changes (under the next version heading).
+3. Add or update tests where logic allows (`cargo test --release --locked`), and check the change in the real release build for UI or recording work.
+4. Add a line in `CHANGELOG.md` for behaviour changes (under `[Unreleased]` or the next version heading).
 5. Update the README or translations if the change affects them.
 6. Open the pull request with a short summary and how you verified it.
 

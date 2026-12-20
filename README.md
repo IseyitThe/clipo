@@ -25,7 +25,7 @@
 - **`F10` screenshots.** Freezes the screen. Drag an area, click a window, or right click for full screen.
 - **`F9` screen recording.** Dims the monitor live and opens a bar to pick microphone and system audio devices (or turn them off), output resolution (native or lower standard heights such as 1080p, 720p, 480p) and frame rate (30 or 60 fps), then Start records that monitor to an H.264 + AAC MP4. Enter starts, Esc cancels, F9 stops.
 - **Quick editor:** pen, arrow, rectangle, text and blur (pixelate, Gaussian with adjustable density, frosted). Rounded toolbar, movable crop, resize handles.
-- **Output:** clipboard and/or file, PNG or JPEG, recent screenshots and recordings with video thumbnails, saved image and video size totals, optional auto-delete of old screenshots and recordings.
+- **Output:** screenshots to clipboard and/or file (PNG or JPEG), recordings to `Videos\clipo` (H.264 + AAC MP4), recent captures with video thumbnails, saved image and video size totals, optional auto-delete of old captures.
 - **Native and quiet:** Direct2D panel, ~12 MB idle, 0% CPU. English and Turkish.
 - **Simple setup:** small per-user installer, no admin, silent GitHub updates.
 
@@ -78,7 +78,7 @@ All global hotkeys can be changed in **Settings → Hotkeys**.
 | Settings | `%APPDATA%\clipo\settings.json` |
 | History | `%APPDATA%\clipo\history.json` |
 
-Other settings: language (EN/TR), theme (System/Dark/Light), Start with Windows, include cursor, copy to clipboard, save to file, folder picker, filename presets, recording audio devices, resolution and frame rate, notifications, reset with confirmation, update check and last-check status.
+Other settings: language (EN/TR), theme (System/Dark/Light), Start with Windows, include cursor, copy to clipboard, save to file, folder picker, filename presets, notifications, reset with confirmation, update check and last-check status. Recording devices, resolution and frame rate are picked in the `F9` bar and remembered.
 
 </details>
 
@@ -97,14 +97,14 @@ powershell -File scripts\build-installer.ps1       # dist\clipo-setup-<version>.
 
 The installer copies itself as `uninstall.exe`. It removes the app, shortcut, autostart entry and registry entry. Two optional checkboxes (off by default) also delete settings/history and screenshots/recordings saved by clipo. Unrelated files are never touched.
 
-Dev helper scripts in `scripts\` launch the release build and take screenshots into `%TEMP%\clipo-dev`: `dev.ps1 -Action panel|settings|fullscreen`, `dev-overlay.ps1`. Generators for fonts (Outfit), icons (Lucide subset), app icon and installer icons are there too; see their header comments.
+Dev helper scripts in `scripts\` launch the release build and capture UI screenshots into `%TEMP%\clipo-dev`: `dev.ps1 -Action panel|settings|fullscreen|capture`, `dev-overlay.ps1`. Generators for fonts (Outfit), icons (Lucide subset), app icon and installer icons are there too; see their header comments.
 
 </details>
 
 <details>
 <summary><b>Technical notes</b></summary>
 
-One process, one UI thread, one message loop. Overlay, panel, recording bar/veil, toast and installer are plain Win32 windows on that thread.
+One process, one UI thread, one message loop for the app. Overlay, panel, recording bar/veil and toast are plain Win32 windows on that thread; the installer is a separate small Win32 exe.
 
 - **Screenshot capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops.
 - **Screen recording:** full monitor under the cursor to H.264 + AAC MP4. A live dim veil and top bar on `F9` pick microphone and system audio devices, output resolution and 30/60 fps; both are excluded from the capture. Frames stay on the GPU (optional shader downscale) and go straight to a Media Foundation hardware H.264 encoder, with hardware CPU-frame and software fallbacks. WASAPI microphone and system loopback are event-driven, mixed into one 48 kHz stereo AAC track.
@@ -134,7 +134,7 @@ docs/screenshots/                     README images
 scripts/                              generators and dev helpers
 ```
 
-Versioning: [SemVer](https://semver.org) with `v` tags (`v0.1.0`). Under 1.0, features bump minor (`0.2.0`) and fixes bump patch (`0.2.1`). `Cargo.toml` is the version source for the app, installer, updater and About page. See [CHANGELOG.md](CHANGELOG.md).
+Versioning: [SemVer](https://semver.org) with `v` tags (`v0.3.0`). Under 1.0, features bump minor (`0.3.0`) and fixes bump patch (`0.3.1`). `Cargo.toml` is the version source for the app, installer, updater and About page. See [CHANGELOG.md](CHANGELOG.md).
 
 </details>
 

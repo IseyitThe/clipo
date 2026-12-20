@@ -22,8 +22,8 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Press F10
-        2. Drag over ...
+        1. Press F10 (screenshot) or F9 (screen recording)
+        2. ...
         3. ...
     validations:
       required: true
@@ -40,6 +40,7 @@ body:
       options:
         - Screenshot selector / overlay
         - Quick editor
+        - Screen recording bar / audio
         - Panel or Settings
         - Tray icon or hotkeys
         - Output / clipboard / saving
@@ -64,7 +65,7 @@ body:
     id: version
     attributes:
       label: clipo version
-      placeholder: "0.1.0"
+      placeholder: "0.3.0"
     validations:
       required: true
   - type: input
@@ -75,8 +76,8 @@ body:
   - type: textarea
     id: extra
     attributes:
-      label: Screenshots or more details
-      description: Drag an image here if it helps. You can also paste relevant lines from `%TEMP%\clipo-trace.log`.
+      label: Screenshots, recordings or more details
+      description: Drag an image or video here if it helps. You can also paste relevant lines from `%TEMP%\clipo-trace.log`.
   - type: checkboxes
     id: checks
     attributes:

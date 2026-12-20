@@ -19,7 +19,7 @@ body:
     id: details
     attributes:
       label: What should change?
-      description: Paste the current text, the better text, and where it appears (panel, settings, installer, toast, editor).
+      description: Paste the current text, the better text, and where it appears (panel, settings, recording bar, installer, toast, editor).
     validations:
       required: true
   - type: input

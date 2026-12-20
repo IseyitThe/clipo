@@ -2,6 +2,7 @@
 #   .\scripts\dev.ps1 -Action panel
 #   .\scripts\dev.ps1 -Action settings
 #   .\scripts\dev.ps1 -Action fullscreen
+#   .\scripts\dev.ps1 -Action capture
 #   .\scripts\dev.ps1 -Action panel -Click 224,160
 
 param(

@@ -11,8 +11,8 @@ What does this change and why?
 ## Checklist
 
 - [ ] Focused change, no unrelated edits
-- [ ] `cargo test --release` passes
-- [ ] `cargo test --release --manifest-path installer/Cargo.toml` passes (or not affected)
+- [ ] `cargo test --release --locked` passes
+- [ ] `cargo test --release --locked --manifest-path installer/Cargo.toml` passes (or not affected)
 - [ ] Builds with no compiler warnings
 - [ ] Checked the real release build for UI changes
 - [ ] Updated `locales/en.json` and `locales/tr.json` together for text changes
