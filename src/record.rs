@@ -155,6 +155,9 @@ struct Ready {
     mic: DeviceList,
     audio: DeviceList,
     popup: Option<PopupKind>,
+    /// Window that was foreground before the bar took focus; handed back when
+    /// recording starts or the ready bar closes.
+    previous_foreground: HWND,
 }
 
 struct Recording {
@@ -460,6 +463,7 @@ fn show_ready() {
     let Some(monitor) = monitor::at_point(cx, cy) else {
         return;
     };
+    let previous_foreground = unsafe { GetForegroundWindow() };
     if ensure_bar().is_none() {
         crate::controller::trace("record: could not create bar window");
         crate::toast::show(
@@ -478,6 +482,7 @@ fn show_ready() {
             mic,
             audio,
             popup: None,
+            previous_foreground,
         });
         if let Some(bar) = rec.bar.as_mut() {
             bar.open_t = 0.0;
@@ -491,6 +496,11 @@ fn show_ready() {
     });
     show_dim(&monitor);
     refresh_ready_window(true);
+    // Take the foreground while the ready bar is open so mouse input does not
+    // reach a game or app behind the dim layer.
+    if let Some(hwnd) = bar_hwnd() {
+        focus_bar(hwnd);
+    }
     register_ready_hotkeys();
     if let Some(hwnd) = bar_hwnd() {
         unsafe {
@@ -520,19 +530,21 @@ fn show_ready() {
 fn cancel_ready() {
     let hwnd = bar_hwnd();
     unregister_ready_hotkeys();
-    let was_ready = RECORDER.with(|cell| {
+    let previous = RECORDER.with(|cell| {
         let mut guard = cell.borrow_mut();
         let Some(rec) = guard.as_mut() else {
-            return false;
+            return None;
         };
-        if matches!(rec.phase, Phase::Ready(_)) {
+        if let Phase::Ready(ready) = &rec.phase {
+            let previous = ready.previous_foreground;
             rec.phase = Phase::Idle;
-            true
+            Some(previous)
         } else {
-            false
+            None
         }
     });
-    if was_ready {
+    if let Some(previous) = previous {
+        restore_foreground(previous);
         hide_dim();
         if let Some(hwnd) = hwnd {
             hide_bar(hwnd);
@@ -871,9 +883,9 @@ struct AudioConfig {
 }
 
 fn begin_recording() {
-    let Some(monitor) = RECORDER.with(|cell| {
+    let Some((monitor, previous_foreground)) = RECORDER.with(|cell| {
         cell.borrow().as_ref().and_then(|rec| match &rec.phase {
-            Phase::Ready(ready) => Some(ready.monitor.clone()),
+            Phase::Ready(ready) => Some((ready.monitor.clone(), ready.previous_foreground)),
             _ => None,
         })
     }) else {
@@ -903,6 +915,9 @@ fn begin_recording() {
             let _ = KillTimer(Some(hwnd), TIMER_POLL);
         }
     }
+    // Hand input back before the worker starts capturing, so a game that
+    // pauses on focus loss is already live in the first frames.
+    restore_foreground(previous_foreground);
     let handle = std::thread::spawn(move || {
         worker(worker_path, hmon, include_cursor, audio_cfg, worker_stop)
     });
@@ -1089,6 +1104,39 @@ fn raise_bar() {
     }
 }
 
+/// Activate the ready bar explicitly; its `WM_MOUSEACTIVATE` handler keeps
+/// ordinary clicks from stealing focus, so this is the one place that takes it.
+fn focus_bar(hwnd: HWND) {
+    unsafe {
+        if !SetForegroundWindow(hwnd).as_bool() {
+            crate::controller::trace("record: could not focus bar");
+        }
+    }
+}
+
+/// Give focus back to the window that was active before the ready bar took
+/// it, unless the user already moved to another window.
+fn restore_foreground(previous: HWND) {
+    if previous.0.is_null() {
+        return;
+    }
+    unsafe {
+        if !IsWindow(Some(previous)).as_bool() || !IsWindowVisible(previous).as_bool() {
+            return;
+        }
+        let current = GetForegroundWindow();
+        let ours = bar_hwnd().is_some_and(|bar| current == bar)
+            || DIM_OVERLAY.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .is_some_and(|dim| current == dim.hwnd)
+            });
+        if ours && !SetForegroundWindow(previous).as_bool() {
+            crate::controller::trace("record: could not restore foreground");
+        }
+    }
+}
+
 fn bar_hwnd() -> Option<HWND> {
     RECORDER.with(|cell| {
         cell.borrow()
@@ -1115,7 +1163,7 @@ fn ensure_bar() -> Option<HWND> {
             RegisterClassW(&wc);
         });
         let created = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
             CLASS,
             &HSTRING::from("clipo recording"),
             WS_POPUP,
@@ -1420,6 +1468,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     unsafe {
         match msg {
             WM_ERASEBKGND => LRESULT(1),
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_PAINT => {
                 let _ = ValidateRect(Some(hwnd), None);
                 paint_bar(hwnd);
@@ -1702,6 +1751,21 @@ fn fit_text(renderer: &mut Renderer, text: &str, font: &Font, max_w: f32) -> Str
     out
 }
 
+/// Snap a DIP rect to whole device pixels so Direct2D fills end crisply at
+/// fractional display scales (for example 30 DIP is 37.5 px at 125%).
+fn snap_rect(rect: Rect, scale: f32) -> Rect {
+    let left = (rect.left * scale).round();
+    let top = (rect.top * scale).round();
+    let right = (rect.right * scale).round();
+    let bottom = (rect.bottom * scale).round();
+    Rect::new(
+        left / scale,
+        top / scale,
+        (right - left) / scale,
+        (bottom - top) / scale,
+    )
+}
+
 fn draw_selector(
     renderer: &mut Renderer,
     rect: Rect,
@@ -1815,14 +1879,16 @@ fn draw_ready(
 ) -> Vec<(ReadyHit, Rect)> {
     let mut hits = Vec::new();
     let mid = BAR_H / 2.0;
+    let scale = ready.monitor.scale();
     renderer.begin();
     renderer.clear(Rgba::transparent());
-    renderer.fill_round(
-        Rect::new(-1.0, -1.0, m.bar_w + 2.0, BAR_H + 2.0),
-        RADIUS + 1.0,
+    renderer.fill_round(Rect::new(0.0, 0.0, m.bar_w, BAR_H), RADIUS, HINT_BG);
+    renderer.stroke_round(
+        Rect::new(0.0, 0.0, m.bar_w, BAR_H).inset(0.5),
+        (RADIUS - 0.5).max(0.0),
+        1.0,
         RING,
     );
-    renderer.fill_round(Rect::new(0.0, 0.0, m.bar_w, BAR_H), RADIUS, HINT_BG);
 
     let mut x = PAD;
 
@@ -1850,7 +1916,7 @@ fn draw_ready(
         DIM.mix(LABEL, anim.mic_t),
     );
     x += m.mic_label_w + GAP_LABEL;
-    let mic_sel = Rect::new(x, mid - SELECT_H / 2.0, m.select_w, SELECT_H);
+    let mic_sel = snap_rect(Rect::new(x, mid - SELECT_H / 2.0, m.select_w, SELECT_H), scale);
     let mic_saved = settings.record_mic_device.as_str();
     let mic_device = current_device(&ready.mic, mic_saved);
     let mic_text = mic_device
@@ -1893,7 +1959,7 @@ fn draw_ready(
         DIM.mix(LABEL, anim.audio_t),
     );
     x += m.audio_label_w + GAP_LABEL;
-    let audio_sel = Rect::new(x, mid - SELECT_H / 2.0, m.select_w, SELECT_H);
+    let audio_sel = snap_rect(Rect::new(x, mid - SELECT_H / 2.0, m.select_w, SELECT_H), scale);
     let audio_saved = settings.record_output_device.as_str();
     let audio_device = current_device(&ready.audio, audio_saved);
     let audio_text = audio_device
@@ -1920,7 +1986,10 @@ fn draw_ready(
         TEXT,
     );
     x += ICON + GAP_ICON;
-    let res_sel = Rect::new(x, mid - SELECT_H / 2.0, RES_SELECT_W, SELECT_H);
+    let res_sel = snap_rect(
+        Rect::new(x, mid - SELECT_H / 2.0, RES_SELECT_W, SELECT_H),
+        scale,
+    );
     let res_text = resolution_label(settings.record_height, ready.monitor.rect.h.max(2) as u32);
     draw_selector(
         renderer,
@@ -1943,7 +2012,10 @@ fn draw_ready(
         TEXT,
     );
     x += ICON + GAP_ICON;
-    let fps_sel = Rect::new(x, mid - SELECT_H / 2.0, FPS_SELECT_W, SELECT_H);
+    let fps_sel = snap_rect(
+        Rect::new(x, mid - SELECT_H / 2.0, FPS_SELECT_W, SELECT_H),
+        scale,
+    );
     let fps_text = fps_label(settings.record_fps);
     draw_selector(
         renderer,
@@ -2037,22 +2109,26 @@ fn draw_ready(
         };
         let left = anchor_left.clamp(8.0, (m.bar_w - popup_w - 8.0).max(8.0));
         let top = BAR_H + POPUP_GAP + (1.0 - popup_t) * 6.0;
-        let card = Rect::new(left, top, popup_w, popup_h);
-        renderer.fill_round(
-            Rect::new(card.left - 1.0, card.top - 1.0, card.width() + 2.0, card.height() + 2.0),
-            13.0,
+        let card = snap_rect(Rect::new(left, top, popup_w, popup_h), scale);
+        renderer.fill_round(card, 12.0, tint(HINT_BG));
+        renderer.stroke_round(
+            card.inset(0.5),
+            (12.0_f32 - 0.5).max(0.0),
+            1.0,
             tint(RING),
         );
-        renderer.fill_round(card, 12.0, tint(HINT_BG));
 
         let font = selector_font();
-        let label_max = (popup_w - 12.0 - 48.0).max(40.0);
+        let label_max = (card.width() - 12.0 - 48.0).max(40.0);
         for (index, entry) in entries.iter().enumerate() {
-            let row = Rect::new(
-                left + 6.0,
-                top + POPUP_PAD + index as f32 * POPUP_ROW,
-                popup_w - 12.0,
-                POPUP_ROW - 2.0,
+            let row = snap_rect(
+                Rect::new(
+                    card.left + 6.0,
+                    card.top + POPUP_PAD + index as f32 * POPUP_ROW,
+                    card.width() - 12.0,
+                    POPUP_ROW - 2.0,
+                ),
+                scale,
             );
             if hover == Some(ReadyHit::PopupRow(index)) {
                 let hover_amt = anim.hover_t.clamp(0.0, 1.0);
@@ -2106,12 +2182,13 @@ fn draw_recording(
     let mid = BAR_H / 2.0;
     renderer.begin();
     renderer.clear(Rgba::transparent());
-    renderer.fill_round(
-        Rect::new(-1.0, -1.0, REC_W + 2.0, BAR_H + 2.0),
-        RADIUS + 1.0,
+    renderer.fill_round(Rect::new(0.0, 0.0, REC_W, BAR_H), RADIUS, HINT_BG);
+    renderer.stroke_round(
+        Rect::new(0.0, 0.0, REC_W, BAR_H).inset(0.5),
+        (RADIUS - 0.5).max(0.0),
+        1.0,
         RING,
     );
-    renderer.fill_round(Rect::new(0.0, 0.0, REC_W, BAR_H), RADIUS, HINT_BG);
 
     renderer.fill_round(Rect::new(18.0, mid - 5.0, 10.0, 10.0), 5.0, REC_DOT);
     let timer = format_duration(recording.started.elapsed().as_secs());

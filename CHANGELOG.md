@@ -5,6 +5,26 @@ All notable changes to clipo are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- **Saved size summary.** The Home panel footer shows the total disk size of
+  saved images and saved videos separately.
+
+### Fixed
+
+- **Recording bar focus.** While the F9 pre-recording bar is open it takes
+  focus, so mouse movement (including raw input and captured mouse movement)
+  no longer reaches a game or app behind the dim layer. Starting a recording
+  or cancelling the bar returns focus to the previous window.
+- **Recording bar corners.** The bar border is now drawn inside the rounded
+  shape, removing the bright corner ticks around the F9 bar.
+- **F9 select menus.** The select boxes are snapped to whole device pixels,
+  and their popup option list now draws its border inside the card, so the
+  bottom edge stays crisp instead of showing a faint half-pixel line at 125%
+  display scaling.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
