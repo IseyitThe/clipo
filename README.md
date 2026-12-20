@@ -8,8 +8,8 @@
 </p>
 
 <p align="center">
-  <b>Fast, tiny screenshots for Windows 10 and 11.</b><br>
-  Native Rust. No Electron, no web view, no runtime. About 1.2&nbsp;MB.
+  <b>Fast, tiny screenshots and screen recording for Windows 10 and 11.</b><br>
+  Native Rust. No Electron, no web view, no runtime. About 1.4&nbsp;MB.
 </p>
 
 <p align="center">
@@ -22,12 +22,12 @@
   <sub>Backdrop image: <a href="https://pinterest.com/pin/1127940669218508601/">Pinterest pin 1127940669218508601</a> (screenshot backdrop only).</sub>
 </p>
 
-- **`F10`** freezes the screen. Drag an area, click a window, or right click for full screen.
+- **`F10` screenshots.** Freezes the screen. Drag an area, click a window, or right click for full screen.
+- **`F9` screen recording.** Dims the monitor live and opens a bar to pick microphone and system audio devices (or turn them off), output resolution (native or lower standard heights such as 1080p, 720p, 480p) and frame rate (30 or 60 fps), then Start records that monitor to an H.264 + AAC MP4. Enter starts, Esc cancels, F9 stops.
 - **Quick editor:** pen, arrow, rectangle, text and blur (pixelate, Gaussian with adjustable density, frosted). Rounded toolbar, movable crop, resize handles.
-- **Output:** clipboard and/or file, PNG or JPEG, recent thumbnails, saved image and video size totals, optional auto-delete of old screenshots and recordings.
+- **Output:** clipboard and/or file, PNG or JPEG, recent screenshots and recordings with video thumbnails, saved image and video size totals, optional auto-delete of old screenshots and recordings.
 - **Native and quiet:** Direct2D panel, ~12 MB idle, 0% CPU. English and Turkish.
 - **Simple setup:** small per-user installer, no admin, silent GitHub updates.
-- **Screen recording:** `F9` dims the monitor live and opens a bar to pick microphone and system audio devices (or turn them off), output resolution (native or lower standard heights such as 1080p, 720p, 480p) and frame rate (30 or 60 fps), then Start records that monitor to an H.264 + AAC MP4. Enter starts, Esc cancels, F9 stops.
 
 <p align="center">
   <img src="docs/screenshots/panel.png" alt="clipo panel" width="215">
@@ -37,7 +37,7 @@
   <img src="docs/screenshots/installer.png" alt="clipo installer" width="270">
 </p>
 
-<p align="center"><b>Quick keys:</b> <code>F10</code> area · <code>Ctrl+F10</code> full screen · drag = select · click = window · right click = full screen · <code>1</code>–<code>5</code> tools · <code>Space</code> + drag moves crop · <code>Enter</code> saves · <code>Esc</code> cancels. More keys and defaults below.</p>
+<p align="center"><b>Quick keys:</b> <code>F10</code> screenshot area · <code>Ctrl+F10</code> full screen · <code>F9</code> record screen · <code>Enter</code> start / save · <code>Esc</code> cancel · <code>1</code>–<code>5</code> editor tools · drag = select, click = window, right click = full screen · <code>Space</code> + drag moves crop. More keys and defaults below.</p>
 
 <details>
 <summary><b>Hotkeys and defaults</b></summary>
@@ -49,10 +49,12 @@
 | Area screenshot | `F10` | Global |
 | Full screen, straight away | `Ctrl+F10` | Global |
 | Open panel | not set | Global; tray left click also opens it |
-| Show the recording bar / stop | `F9` | Global; Start or Enter records, Esc cancels before starting |
+| Open recording bar / cancel or stop | `F9` | Global; pressing again cancels before Start or stops a recording |
+| Start recording | `Enter` | Recording bar (or click Start) |
+| Cancel / close recording popup | `Esc` | Recording bar |
 | Capture whole monitor | Right click | Area selector |
 | Capture window under cursor | Click | Area selector |
-| Cancel | `Esc` | Area selector |
+| Cancel screenshot | `Esc` | Area selector |
 | Switch tool (pen, arrow, rectangle, text, blur) | `1`–`5` | Quick editor |
 | Save the crop | `Enter` or ✓ | Quick editor |
 | Remove newest shape | Right click | Quick editor |
@@ -65,8 +67,10 @@ All global hotkeys can be changed in **Settings → Hotkeys**.
 |---|---|
 | Screenshot folder | `%USERPROFILE%\Pictures\clipo` |
 | Recordings folder | `%USERPROFILE%\Videos\clipo` |
-| File name | `clipo_YYYY-MM-DD_HH-MM-SS.png` |
+| File name | `clipo_YYYY-MM-DD_HH-MM-SS.png` (recordings: `.mp4`) |
 | Image format | PNG (JPEG quality 92%) |
+| Recording output | Native resolution, 30 fps, H.264 + AAC MP4 |
+| Recording audio | System audio on, microphone off |
 | Blur style | Pixelate (also Blur, Frosted; Gaussian density 50%) |
 | Shutter sound volume | 25% |
 | Auto-delete | off (30 days when enabled) |
@@ -74,7 +78,7 @@ All global hotkeys can be changed in **Settings → Hotkeys**.
 | Settings | `%APPDATA%\clipo\settings.json` |
 | History | `%APPDATA%\clipo\history.json` |
 
-Other settings: language (EN/TR), theme (System/Dark/Light), Start with Windows, include cursor, copy to clipboard, save to file, folder picker, filename presets, notifications, reset with confirmation, update check and last-check status.
+Other settings: language (EN/TR), theme (System/Dark/Light), Start with Windows, include cursor, copy to clipboard, save to file, folder picker, filename presets, recording audio devices, resolution and frame rate, notifications, reset with confirmation, update check and last-check status.
 
 </details>
 
@@ -100,11 +104,12 @@ Dev helper scripts in `scripts\` launch the release build and take screenshots i
 <details>
 <summary><b>Technical notes</b></summary>
 
-One process, one UI thread, one message loop. Overlay, panel, toast and installer are plain Win32 windows on that thread.
+One process, one UI thread, one message loop. Overlay, panel, recording bar/veil, toast and installer are plain Win32 windows on that thread.
 
-- **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops. Recording keeps frames on the GPU (optional shader downscale), feeds the textures straight to a Media Foundation hardware H.264 encoder, and falls back to hardware transforms on CPU frames, then software encoding. WASAPI microphone and system loopback are event-driven, mixed into one stereo AAC track at the chosen resolution and 30 or 60 fps.
+- **Screenshot capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops.
+- **Screen recording:** full monitor under the cursor to H.264 + AAC MP4. A live dim veil and top bar on `F9` pick microphone and system audio devices, output resolution and 30/60 fps; both are excluded from the capture. Frames stay on the GPU (optional shader downscale) and go straight to a Media Foundation hardware H.264 encoder, with hardware CPU-frame and software fallbacks. WASAPI microphone and system loopback are event-driven, mixed into one 48 kHz stereo AAC track.
 - **Overlay and quick editor:** Win32 + GDI on an offscreen back buffer, anti-aliased per-pixel strokes.
-- **Panel:** Direct2D DC render target on a per-pixel alpha layered window; DirectWrite text with bundled Outfit.
+- **Panel and recording bar:** Direct2D DC render target on a per-pixel alpha layered window; DirectWrite text with bundled Outfit.
 - **Toasts and sound:** own layered window; embedded CC0 shutter sound, volume scaled in memory.
 - **Installer:** one Rust binary that installs and copies itself as the uninstaller.
 - **Auto-update:** WinHTTP against the GitHub Releases API (startup + every 6 hours); installed copies also refresh the uninstaller and Apps & Features version.
@@ -114,10 +119,11 @@ src/
   main.rs, controller.rs, app.rs      entry, message loop, commands, hotkeys
   tray.rs, hotkeys.rs, autostart.rs   tray icon/menu and Run registry key
   capture.rs, monitor.rs              WGC capture, multi-monitor and DPI
+  record.rs, audio.rs                 screen recording, F9 bar/veil, WASAPI audio
   overlay/                            area selector and quick editor (GDI)
   panel/                              tray flyout and settings (Direct2D)
   toast.rs, sound.rs                  notifications and shutter sound
-  flow.rs, clipboard.rs, encode.rs    capture -> copy / save / history / toast
+  flow.rs, clipboard.rs, encode.rs    screenshot -> copy / save / history / toast
   storage.rs, retention.rs            settings, history, auto-delete
   i18n.rs, theme.rs, fonts.rs, icons.rs, state.rs
   dialogs.rs, files.rs, update.rs     folder picker, open/reveal, self-update
