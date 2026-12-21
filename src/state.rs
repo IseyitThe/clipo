@@ -37,3 +37,13 @@ pub fn with<R>(f: impl FnOnce(&mut AppState) -> R) -> R {
         f(state)
     })
 }
+
+/// Like [`with`], but returns `None` when the app state is not ready or
+/// already borrowed; safe for hooks called from the message loop.
+pub fn try_with<R>(f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
+    STATE.with(|s| {
+        let mut guard = s.try_borrow_mut().ok()?;
+        let state = guard.as_mut()?;
+        Some(f(state))
+    })
+}

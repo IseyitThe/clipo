@@ -3,6 +3,12 @@
 //! apps that prefer lossless alpha.
 
 use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::Win32::Foundation::GENERIC_READ;
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICFormatConverter, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnLoad,
+};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
@@ -12,6 +18,7 @@ use windows::core::{HSTRING, Result, w};
 use crate::capture::Frame;
 
 const CF_DIBV5: u32 = 17;
+const CF_HDROP: u32 = 15;
 
 fn alloc_and_copy(bytes: &[u8]) -> Option<HANDLE> {
     unsafe {
@@ -61,21 +68,44 @@ fn dibv5_bytes(frame: &Frame) -> Vec<u8> {
     out
 }
 
-pub fn copy_image(frame: &Frame) -> Result<()> {
-    let dib = dibv5_bytes(frame);
-    let png = crate::encode::png_bytes(frame);
+fn hdrop_bytes(path: &str) -> Vec<u8> {
+    let mut wide: Vec<u16> = path.encode_utf16().collect();
+    wide.push(0);
+    wide.push(0);
+    let mut out = Vec::with_capacity(20 + wide.len() * 2);
+    out.extend_from_slice(&20u32.to_le_bytes()); // DROPFILES.pFiles
+    out.extend_from_slice(&[0u8; 12]); // pt + fNC
+    out.extend_from_slice(&1u32.to_le_bytes()); // fWide
+    for unit in wide {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out
+}
 
+fn put_clipboard_formats(frame: Option<&Frame>, file: Option<&str>) -> Result<()> {
+    let dib = frame.map(dibv5_bytes);
+    let png = frame.map(crate::encode::png_bytes);
+    let hdrop = file.map(hdrop_bytes);
     unsafe {
         OpenClipboard(Some(HWND::default()))?;
         let result = (|| -> Result<()> {
             EmptyClipboard()?;
-            if let Some(handle) = alloc_and_copy(&dib) {
-                SetClipboardData(CF_DIBV5, Some(handle))?;
+            if let Some(dib) = dib.as_deref() {
+                if let Some(handle) = alloc_and_copy(dib) {
+                    SetClipboardData(CF_DIBV5, Some(handle))?;
+                }
             }
-            let format = RegisterClipboardFormatW(w!("PNG"));
-            if format != 0 {
-                if let Some(handle) = alloc_and_copy(&png) {
-                    SetClipboardData(format, Some(handle))?;
+            if let Some(png) = png.as_deref() {
+                let format = RegisterClipboardFormatW(w!("PNG"));
+                if format != 0 {
+                    if let Some(handle) = alloc_and_copy(png) {
+                        SetClipboardData(format, Some(handle))?;
+                    }
+                }
+            }
+            if let Some(hdrop) = hdrop.as_deref() {
+                if let Some(handle) = alloc_and_copy(hdrop) {
+                    SetClipboardData(CF_HDROP, Some(handle))?;
                 }
             }
             let _: HSTRING = HSTRING::new();
@@ -84,4 +114,54 @@ pub fn copy_image(frame: &Frame) -> Result<()> {
         let _ = CloseClipboard();
         result
     }
+}
+
+/// Decode a PNG or JPEG file into a top-down BGRA frame for the clipboard.
+pub fn decode_image_file(path: &str) -> Result<Frame> {
+    unsafe {
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let wide = HSTRING::from(path);
+        let decoder = factory.CreateDecoderFromFilename(
+            &wide,
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnLoad,
+        )?;
+        let frame = decoder.GetFrame(0)?;
+        let mut width = 0u32;
+        let mut height = 0u32;
+        frame.GetSize(&mut width, &mut height)?;
+        let converter: IWICFormatConverter = factory.CreateFormatConverter()?;
+        converter.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        let stride = width as usize * 4;
+        let mut bgra = vec![0u8; stride * height as usize];
+        converter.CopyPixels(std::ptr::null(), stride as u32, &mut bgra)?;
+        Ok(Frame {
+            width,
+            height,
+            bgra,
+        })
+    }
+}
+
+pub fn copy_image(frame: &Frame) -> Result<()> {
+    put_clipboard_formats(Some(frame), None)
+}
+
+/// Put a saved file on the clipboard as a file drop.
+pub fn copy_file(path: &str) -> Result<()> {
+    put_clipboard_formats(None, Some(path))
+}
+
+/// Put both the decoded image and the original file on the clipboard.
+pub fn copy_image_file(frame: &Frame, path: &str) -> Result<()> {
+    put_clipboard_formats(Some(frame), Some(path))
 }

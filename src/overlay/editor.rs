@@ -584,11 +584,7 @@ pub fn draw_shape(surface: &Surface, shape: &Shape, width: f32) {
                 }
                 BlurStyle::Gaussian => {
                     let radius = gaussian_radius(width, shape.blur_density);
-                    blur_region(surface, l, t, r, b, radius, 0.0);
-                }
-                BlurStyle::Frosted => {
-                    let radius = ((width * 2.8).round() as i32).max(6);
-                    blur_region(surface, l, t, r, b, radius, 0.22);
+                    blur_region(surface, l, t, r, b, radius);
                 }
             }
         }
@@ -679,7 +675,6 @@ fn gaussian_radius(width: f32, density: u8) -> i32 {
 
 /// Smooth blur over an area: three box-blur passes (~Gaussian) done on a copy
 /// of the region, sampled with clamped edges so the border does not darken.
-/// `tint` above zero mixes the result toward a cool white, for frosted glass.
 fn blur_region(
     surface: &Surface,
     left: i32,
@@ -687,7 +682,6 @@ fn blur_region(
     right: i32,
     bottom: i32,
     radius: i32,
-    tint: f32,
 ) {
     if surface.bgra.is_null() || radius < 1 {
         return;
@@ -719,15 +713,6 @@ fn blur_region(
     for _ in 0..3 {
         box_horizontal(&src, &mut tmp, w, h, rad, count);
         box_vertical(&tmp, &mut src, w, h, rad, count);
-    }
-    if tint > 0.0 {
-        let t = tint.clamp(0.0, 1.0);
-        for px in src.chunks_exact_mut(4) {
-            for (c, target) in [(0usize, 248.0f32), (1, 246.0), (2, 242.0)] {
-                let v = px[c] as f32;
-                px[c] = (v + (target - v) * t).clamp(0.0, 255.0).round() as u8;
-            }
-        }
     }
     for y in 0..h {
         let off = (t as usize + y) * stride + l as usize * 4;

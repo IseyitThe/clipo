@@ -2,8 +2,8 @@
 
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SAM_FLAGS, REG_SZ, RegCloseKey,
-    RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SAM_FLAGS, REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegOpenKeyExW, RegSetValueExW,
 };
 use windows::core::HSTRING;
 
@@ -22,27 +22,6 @@ fn open(access: REG_SAM_FLAGS) -> Option<HKEY> {
         )
     };
     (status == ERROR_SUCCESS).then_some(key)
-}
-
-pub fn is_enabled() -> bool {
-    let Some(key) = open(KEY_QUERY_VALUE) else {
-        return false;
-    };
-    let mut size = 0u32;
-    let status = unsafe {
-        RegQueryValueExW(
-            key,
-            &HSTRING::from(VALUE_NAME),
-            None,
-            None,
-            None,
-            Some(&mut size),
-        )
-    };
-    unsafe {
-        let _ = RegCloseKey(key);
-    }
-    status == ERROR_SUCCESS && size > 0
 }
 
 pub fn set(enabled: bool) -> bool {

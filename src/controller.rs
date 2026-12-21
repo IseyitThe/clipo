@@ -113,12 +113,13 @@ pub fn run() -> Result<()> {
         let bindings = bindings_for(&settings);
         let first_run = !settings.welcome_seen;
 
-        state::init(hwnd, settings, history);
+        state::init(hwnd, settings.clone(), history);
+        crate::snipping::set_enabled(settings.disable_snipping_tool);
         // Remove saved screenshots past the retention period before the tray
         // comes up.
         crate::retention::sweep();
 
-        let tray = match Tray::new(hwnd, "clipo") {
+        let mut tray = match Tray::new(hwnd, "clipo") {
             Ok(tray) => {
                 trace("startup: tray added");
                 tray
@@ -149,8 +150,14 @@ pub fn run() -> Result<()> {
         }
 
         trace("startup: entering message loop");
+        let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.hwnd == hwnd && msg.message == taskbar_created {
+                tray.restore();
+                trace("tray restored after explorer restart");
+                continue;
+            }
             if msg.hwnd == hwnd && tray.handle(msg.message, msg.lParam) {
                 trace(&format!("tray msg 0x{:X} lparam 0x{:X}", msg.message, msg.lParam.0));
                 continue;
@@ -190,6 +197,7 @@ pub fn run() -> Result<()> {
         }
 
         hotkeys.unregister_all(hwnd);
+        crate::snipping::shutdown();
         Ok(())
     }
 }

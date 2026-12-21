@@ -46,13 +46,46 @@ impl Tray {
         };
         set_tooltip(&mut data, tooltip);
 
-        unsafe {
-            Shell_NotifyIconW(NIM_ADD, &data).ok()?;
-            data.Anonymous.uVersion = NOTIFYICON_VERSION_4 as u32;
-            let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
+        let mut added = false;
+        for _ in 0..30 {
+            if unsafe { Shell_NotifyIconW(NIM_ADD, &data).as_bool() } {
+                added = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if !added {
+            // Return the platform error when the tray stays unavailable.
+            unsafe { Shell_NotifyIconW(NIM_ADD, &data).ok()? };
+        } else {
+            unsafe {
+                data.Anonymous.uVersion = NOTIFYICON_VERSION_4 as u32;
+                let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
+            }
         }
 
         Ok(Self { hwnd, icon, data })
+    }
+
+    /// Re-add the icon after Explorer restarts (TaskbarCreated or when
+    /// restarting Explorer ourselves).
+    pub fn restore(&mut self) -> bool {
+        use std::time::Duration;
+        for _ in 0..30 {
+            let ok = unsafe {
+                if Shell_NotifyIconW(NIM_ADD, &self.data).as_bool() {
+                    let _ = Shell_NotifyIconW(NIM_SETVERSION, &self.data);
+                    true
+                } else {
+                    false
+                }
+            };
+            if ok {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        false
     }
 
     /// Consume tray messages. Returns true when the message belonged to us.

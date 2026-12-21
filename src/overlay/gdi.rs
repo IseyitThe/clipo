@@ -385,6 +385,10 @@ impl Text {
             SetTextColor(dc, COLORREF(color));
             let mut wide: Vec<u16> = text.encode_utf16().collect();
             let mut r = rect;
+            // Give descenders room: a rect sized to the font's measured height
+            // can clip the bottom of letters like g and y by a pixel.
+            r.top -= 2;
+            r.bottom += 2;
             let mut flags = DT_SINGLELINE | DT_VCENTER;
             if centered {
                 flags |= DT_CENTER;

@@ -25,7 +25,7 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::app::Command;
 use crate::storage::{BlurStyle, ImageFormat, Settings, ThemeMode};
-use crate::{autostart, dialogs, files, hotkeys, i18n, state, storage, theme};
+use crate::{autostart, files, hotkeys, i18n, state, storage, theme};
 use render::{Font, Rect, Renderer};
 use ui::{DISPLAY_FAMILY, TEXT_FAMILY, Ui};
 
@@ -37,6 +37,11 @@ const RADIUS: f32 = 16.0;
 const LOGO_HEIGHT: f32 = 21.0;
 /// The wordmark itself, baked into the binary.
 const LOGO: &[u8] = include_bytes!("../../assets/logo.png");
+const HOME_THUMB_W: f32 = 162.0;
+const HOME_THUMB_H: f32 = 86.0;
+const HOME_GAP: f32 = 8.0;
+const HOME_GRID_TOP: f32 = 280.0;
+const HOME_SLOTS: usize = 6;
 
 /// Never let the panel take more than the work area minus a margin.
 fn panel_height(scale: f32) -> f32 {
@@ -63,6 +68,68 @@ enum Confirm {
     Hotkeys,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorField {
+    Accent,
+    Background,
+}
+
+struct HexEdit {
+    field: ColorField,
+    buf: String,
+    fresh: bool,
+}
+
+const ACCENT_PRESETS: [&str; 8] = [
+    "#F08A5D", // coral (default)
+    "#E6A23C", // amber
+    "#4CAF7A", // green
+    "#2BB6A8", // teal
+    "#5B8DEF", // blue
+    "#A875E8", // purple
+    "#E56B9A", // pink
+    "#E0564E", // red
+];
+
+const BACKGROUND_PRESETS: [&str; 8] = [
+    "#221E18", // graphite (default dark top)
+    "#1B1B1F", // charcoal
+    "#101827", // midnight
+    "#12233A", // navy
+    "#14261D", // forest
+    "#25182A", // plum
+    "#2A141A", // wine
+    "#1E242A", // slate
+];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct CtxMenu {
+    index: usize,
+    x: f32,
+    y: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Select {
+    Language,
+    Theme,
+    Blur,
+    Format,
+    Filename,
+}
+
+impl Select {
+    fn index(self) -> usize {
+        match self {
+            Select::Language => 0,
+            Select::Theme => 1,
+            Select::Blur => 2,
+            Select::Format => 3,
+            Select::Filename => 4,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Bind {
     Area,
@@ -75,6 +142,14 @@ enum Bind {
 enum Hit {
     CaptureArea,
     CaptureFullscreen,
+    OpenFolder,
+    OpenRecordings,
+    SelectLanguage,
+    SelectTheme,
+    SelectBlur,
+    SelectFormat,
+    SelectFilename,
+    SelectPanel,
     Record,
     Settings,
     Help,
@@ -86,17 +161,20 @@ enum Hit {
     ThemeSystem,
     ThemeDark,
     ThemeLight,
+    AccentHex,
+    AccentPreset(usize),
+    BackgroundHex,
+    BackgroundPreset(usize),
     ToggleCopy,
     ToggleSave,
     ToggleCursor,
     BlurPixelate,
     BlurGaussian,
-    BlurFrosted,
     ToggleSound,
     SoundVolume,
     ToggleToast,
     ToggleAutostart,
-    PickFolder,
+    ToggleSnippingTool,
     PatternShort,
     PatternLong,
     PatternPlain,
@@ -106,6 +184,10 @@ enum Hit {
     GaussianDensity,
     Recent(usize),
     RecentReveal(usize),
+    CtxOpen(usize),
+    CtxCopy(usize),
+    CtxDelete(usize),
+    CtxPanel,
     BindArea,
     BindFullscreen,
     BindPanel,
@@ -160,6 +242,12 @@ pub struct Panel {
     listening: Option<Bind>,
     /// A confirmation card is open for settings or key bindings reset.
     confirm: Option<Confirm>,
+    /// Which settings select menu is open, if any.
+    open_select: Option<Select>,
+    /// Right-click context menu for a recent capture.
+    ctx_menu: Option<CtxMenu>,
+    /// Inline hex color editing for the accent field.
+    hex_edit: Option<HexEdit>,
 }
 
 thread_local! {
@@ -230,6 +318,9 @@ pub fn show() {
             panel.last_tick = Instant::now();
             panel.anims = ui::Anims::new();
             panel.confirm = None;
+            panel.open_select = None;
+            panel.ctx_menu = None;
+            panel.hex_edit = None;
             panel.saved_sizes = None;
         }
     });
@@ -257,6 +348,7 @@ pub fn open_settings() {
             panel.scroll = 0.0;
             panel.scroll_target = 0.0;
             panel.confirm = None;
+            panel.hex_edit = None;
         }
     });
     show();
@@ -305,7 +397,13 @@ pub fn hide() {
             // copy would otherwise stay in memory until the next page change.
             panel.page_t = 1.0;
             panel.page_snapshot = None;
+            if panel.hex_edit.is_some() {
+                commit_hex_edit(panel);
+            }
             panel.confirm = None;
+            panel.open_select = None;
+            panel.ctx_menu = None;
+            panel.hex_edit = None;
         }
     });
 }
@@ -399,6 +497,9 @@ impl Panel {
             saved_sizes: None,
             listening: None,
             confirm: None,
+            open_select: None,
+            ctx_menu: None,
+            hex_edit: None,
         })
     }
 
@@ -412,9 +513,9 @@ impl Panel {
         let scale = self.scale;
         let bitmap = self.renderer.load_thumb(
             path,
-            (84.0 * scale).round() as u32,
-            (48.0 * scale).round() as u32,
-            11.0 * scale,
+            (HOME_THUMB_W * scale).round() as u32,
+            (HOME_THUMB_H * scale).round() as u32,
+            10.0 * scale,
         );
         self.thumbs.insert(path.to_string(), bitmap.clone());
         bitmap
@@ -460,12 +561,19 @@ impl Panel {
             0.0
         };
         self.renderer.set_translate(slide);
-        self.renderer.fill_round(root, RADIUS, palette.bg);
+        self.renderer
+            .fill_round_vertical(root, RADIUS, palette.bg_top, palette.bg);
+        self.renderer.stroke_round(
+            root.inset(0.5),
+            (RADIUS - 0.5).max(0.0),
+            1.0,
+            palette.border,
+        );
         let history: Vec<(String, u32, u32, storage::HistoryKind, Option<u32>, u64)> =
             state::with(|s| {
                 s.history
                     .iter()
-                    .take(3)
+                    .take(HOME_SLOTS)
                     .map(|e| {
                         (
                             e.path.clone(),
@@ -494,7 +602,13 @@ impl Panel {
             (0, 0)
         };
 
-        let content_height = {
+        let open_select = self.open_select;
+        let ctx_menu = self.ctx_menu;
+        let hex_edit = self
+            .hex_edit
+            .as_ref()
+            .map(|e| (e.field, e.buf.clone(), e.fresh));
+        let (content_height, select_rects) = {
             let mut ui = Ui {
                 r: &mut self.renderer,
                 p: palette,
@@ -515,18 +629,54 @@ impl Panel {
                         self.logo.as_ref(),
                         self.logo_width,
                     );
-                    0.0
+                    (0.0, [None; 5])
                 }
                 Page::Welcome => {
                     draw_welcome(&mut ui, root, self.logo.as_ref(), self.logo_width);
-                    0.0
+                    (0.0, [None; 5])
                 }
-                Page::Settings => draw_settings(&mut ui, root, scroll, listening, root.height()),
+                Page::Settings => draw_settings(
+                    &mut ui,
+                    root,
+                    scroll,
+                    listening,
+                    open_select,
+                    hex_edit
+                        .as_ref()
+                        .map(|(field, buf, fresh)| (*field, buf.as_str(), *fresh)),
+                    root.height(),
+                ),
             }
         };
         // Put the page being left back underneath, then lay the incoming page
         // on top of it at its shifted position.
         self.renderer.set_translate(0.0);
+        if self.confirm.is_none() {
+            if let Some(select) = open_select {
+                if let Some(anchor) = select_rects[select.index()] {
+                    let mut ui = Ui {
+                        r: &mut self.renderer,
+                        p: palette,
+                        hits: &mut self.hits,
+                        anims: &mut self.anims,
+                        mouse,
+                        clip: root,
+                    };
+                    draw_select_menu(&mut ui, root, select, anchor);
+                }
+            }
+            if let Some(menu) = ctx_menu {
+                let mut ui = Ui {
+                    r: &mut self.renderer,
+                    p: palette,
+                    hits: &mut self.hits,
+                    anims: &mut self.anims,
+                    mouse,
+                    clip: root,
+                };
+                draw_recent_menu(&mut ui, root, menu);
+            }
+        }
         if let Some(confirm) = self.confirm {
             let mut ui = Ui {
                 r: &mut self.renderer,
@@ -536,6 +686,9 @@ impl Panel {
                 mouse,
                 clip: root,
             };
+            // Confirmation dims the whole page; queued GDI icons would draw
+            // after Direct2D and stay bright above the dim and card.
+            ui.r.drop_icons_in(root);
             draw_confirm(&mut ui, root, confirm);
         }
         self.renderer.flush();
@@ -589,13 +742,376 @@ impl Panel {
         self.page_t = 0.0;
         self.page_dir = dir;
     }
+}
 
+fn select_for_trigger(hit: Hit) -> Option<Select> {
+    match hit {
+        Hit::SelectLanguage => Some(Select::Language),
+        Hit::SelectTheme => Some(Select::Theme),
+        Hit::SelectBlur => Some(Select::Blur),
+        Hit::SelectFormat => Some(Select::Format),
+        Hit::SelectFilename => Some(Select::Filename),
+        _ => None,
+    }
+}
+
+fn option_belongs(select: Select, hit: Hit) -> bool {
+    matches!(
+        (select, hit),
+        (Select::Language, Hit::LangEn | Hit::LangTr)
+            | (
+                Select::Theme,
+                Hit::ThemeSystem | Hit::ThemeDark | Hit::ThemeLight
+            )
+            | (
+                Select::Blur,
+                Hit::BlurPixelate | Hit::BlurGaussian
+            )
+            | (Select::Format, Hit::FormatPng | Hit::FormatJpeg)
+            | (
+                Select::Filename,
+                Hit::PatternShort | Hit::PatternLong | Hit::PatternPlain
+            )
+    )
+}
+
+struct SelectOptions {
+    labels: Vec<String>,
+    hits: Vec<Hit>,
+    selected: usize,
+}
+
+fn select_options(select: Select, settings: &Settings) -> SelectOptions {
+    match select {
+        Select::Language => SelectOptions {
+            labels: vec!["English".into(), "Türkçe".into()],
+            hits: vec![Hit::LangEn, Hit::LangTr],
+            selected: if settings.language == "tr" { 1 } else { 0 },
+        },
+        Select::Theme => SelectOptions {
+            labels: vec![
+                i18n::t("settings.theme.system"),
+                i18n::t("settings.theme.dark"),
+                i18n::t("settings.theme.light"),
+            ],
+            hits: vec![Hit::ThemeSystem, Hit::ThemeDark, Hit::ThemeLight],
+            selected: match settings.theme {
+                ThemeMode::System => 0,
+                ThemeMode::Dark => 1,
+                ThemeMode::Light => 2,
+            },
+        },
+        Select::Blur => SelectOptions {
+            labels: vec![
+                i18n::t("settings.blur.pixelate"),
+                i18n::t("settings.blur.gaussian"),
+            ],
+            hits: vec![Hit::BlurPixelate, Hit::BlurGaussian],
+            selected: match settings.blur_style {
+                BlurStyle::Pixelate => 0,
+                BlurStyle::Gaussian => 1,
+            },
+        },
+        Select::Format => SelectOptions {
+            labels: vec![
+                i18n::t("settings.format.png"),
+                i18n::t("settings.format.jpeg"),
+            ],
+            hits: vec![Hit::FormatPng, Hit::FormatJpeg],
+            selected: match settings.image_format {
+                ImageFormat::Jpeg => 1,
+                ImageFormat::Png => 0,
+            },
+        },
+        Select::Filename => SelectOptions {
+            labels: vec![
+                "clipo_{date}_{time}".into(),
+                "Screenshot {date} {time}".into(),
+                "{date}_{time}".into(),
+            ],
+            hits: vec![Hit::PatternShort, Hit::PatternLong, Hit::PatternPlain],
+            selected: match settings.filename_pattern.as_str() {
+                "Screenshot {date} {time}" => 1,
+                "{date}_{time}" => 2,
+                _ => 0,
+            },
+        },
+    }
+}
+
+fn draw_select_menu(ui: &mut Ui<'_, Hit>, root: Rect, select: Select, anchor: Rect) {
+    let settings = state::with(|s| s.settings.clone());
+    let options = select_options(select, &settings);
+    let font = Font::new(TEXT_FAMILY, 12.0);
+    let max_label = options
+        .labels
+        .iter()
+        .map(|label| ui.r.measure(label, &font, 1_000.0).0)
+        .fold(0.0_f32, f32::max);
+    let language_menu = select == Select::Language;
+    let menu_w = (max_label
+        + 10.0
+        + 10.0
+        + 22.0
+        + 14.0
+        + if language_menu { 26.0 } else { 0.0 })
+        .clamp(126.0, 220.0);
+    let opt_h = 34.0;
+    let pad = 4.0;
+    let menu_h = options.labels.len() as f32 * opt_h + pad * 2.0;
+    let left_min = root.left + 12.0;
+    let left_max = root.right - 12.0 - menu_w;
+    let x = (anchor.right - menu_w).clamp(left_min, left_max.max(left_min));
+    let below = anchor.bottom + 2.0;
+    let above = anchor.top - 2.0 - menu_h;
+    let y = if below + menu_h <= root.bottom - 10.0 {
+        below
+    } else if above >= root.top + 10.0 {
+        above
+    } else {
+        (root.bottom - 10.0 - menu_h).max(root.top + 10.0)
+    };
+    let card = Rect::new(x, y, menu_w, menu_h);
+    ui.r.drop_icons_in(card);
+    ui.hits.push((Hit::SelectPanel, card));
+    ui.r.fill_round(card, 10.0, ui.p.surface);
+    ui.r
+        .stroke_round(card.inset(0.5), 9.5, 1.0, ui.p.border_strong);
+
+    for (index, label) in options.labels.iter().enumerate() {
+        let row = Rect::new(
+            card.left + 4.0,
+            card.top + pad + index as f32 * opt_h,
+            card.width() - 8.0,
+            opt_h,
+        );
+        let hit = options
+            .hits
+            .get(index)
+            .copied()
+            .unwrap_or(Hit::SelectPanel);
+        let (hovered, t) = ui.interact_at(hit, "select.option", index as u32, row);
+        if t > 0.01 || hovered {
+            ui.r
+                .fill_round(row, 7.0, ui.p.surface.mix(ui.p.surface_hover, t.max(0.6)));
+        }
+        let selected = index == options.selected;
+        let text_font = if selected {
+            font.clone().bold()
+        } else {
+            font.clone()
+        };
+        let color = if selected {
+            ui.p.text
+        } else if hovered {
+            ui.p.text_muted.mix(ui.p.text, 0.35 + t * 0.65)
+        } else {
+            ui.p.text_muted
+        };
+        let text_left = if language_menu {
+            let flag = Rect::new(
+                row.left + 10.0,
+                row.top + (row.height() - 12.0) / 2.0,
+                18.0,
+                12.0,
+            );
+            draw_flag(ui, flag, if index == 0 { "en" } else { "tr" });
+            row.left + 10.0 + 18.0 + 8.0
+        } else {
+            row.left + 10.0
+        };
+        ui.r.text(
+            label,
+            text_font,
+            Rect::new(
+                text_left,
+                row.top + (row.height() - 18.0) / 2.0,
+                row.width() - (text_left - row.left) - 28.0,
+                18.0,
+            ),
+            color,
+        );
+        if selected {
+            ui.r.icon(
+                "check",
+                Rect::new(row.right - 26.0, row.top + (row.height() - 14.0) / 2.0, 14.0, 14.0),
+                13.0,
+                ui.p.accent,
+            );
+        }
+    }
+}
+
+fn draw_flag(ui: &mut Ui<'_, Hit>, rect: Rect, lang: &str) {
+    let r = 2.5;
+    match lang {
+        "tr" => {
+            let red = crate::theme::Rgba::rgb(0xE30A17);
+            let white = crate::theme::Rgba::rgb(0xFFFFFF);
+            ui.r.fill_round(rect, r, red);
+            let cy = rect.top + rect.height() / 2.0;
+            let cx = rect.left + 7.2;
+            ui.r
+                .fill_round(Rect::new(cx - 3.4, cy - 3.4, 6.8, 6.8), 3.4, white);
+            ui.r
+                .fill_round(Rect::new(cx - 1.4, cy - 2.6, 5.2, 5.2), 2.6, red);
+            ui.r
+                .fill_round(Rect::new(rect.left + 11.8, cy - 1.3, 2.6, 2.6), 1.3, white);
+        }
+        _ => {
+            let blue = crate::theme::Rgba::rgb(0x1F3B73);
+            let white = crate::theme::Rgba::rgb(0xFFFFFF);
+            let red = crate::theme::Rgba::rgb(0xD3222F);
+            ui.r.fill_round(rect, r, blue);
+            let inner = rect.inset(1.5);
+            let cy = rect.top + rect.height() / 2.0;
+            let cx = rect.left + rect.width() / 2.0;
+            ui.r.fill(Rect::new(inner.left, cy - 2.2, inner.width(), 4.4), white);
+            ui.r
+                .fill(Rect::new(cx - 2.2, inner.top, 4.4, inner.height()), white);
+            ui.r.fill(Rect::new(inner.left, cy - 1.1, inner.width(), 2.2), red);
+            ui.r
+                .fill(Rect::new(cx - 1.1, inner.top, 2.2, inner.height()), red);
+        }
+    }
+}
+
+fn draw_recent_menu(ui: &mut Ui<'_, Hit>, root: Rect, menu: CtxMenu) {
+    let labels = [
+        i18n::t("panel.menu_open"),
+        i18n::t("panel.menu_copy"),
+        i18n::t("panel.menu_delete"),
+    ];
+    let hits = [
+        Hit::CtxOpen(menu.index),
+        Hit::CtxCopy(menu.index),
+        Hit::CtxDelete(menu.index),
+    ];
+    let font = Font::new(TEXT_FAMILY, 12.0);
+    let max_label = labels
+        .iter()
+        .map(|label| ui.r.measure(label, &font, 1_000.0).0)
+        .fold(0.0_f32, f32::max);
+    let menu_w = (max_label + 28.0).clamp(126.0, 180.0);
+    let opt_h = 34.0;
+    let pad = 4.0;
+    let menu_h = labels.len() as f32 * opt_h + pad * 2.0;
+    let want_x = menu.x + 2.0;
+    let want_y = menu.y + 2.0;
+    let x = if want_x + menu_w <= root.right - 10.0 {
+        want_x
+    } else {
+        (menu.x - menu_w - 2.0).max(root.left + 10.0)
+    };
+    let y = if want_y + menu_h <= root.bottom - 10.0 {
+        want_y
+    } else {
+        (menu.y - menu_h - 2.0).max(root.top + 10.0)
+    };
+    let x = x.clamp(root.left + 10.0, (root.right - 10.0 - menu_w).max(root.left + 10.0));
+    let y = y.clamp(root.top + 10.0, (root.bottom - 10.0 - menu_h).max(root.top + 10.0));
+    let card = Rect::new(x, y, menu_w, menu_h);
+    ui.r.drop_icons_in(card);
+    ui.hits.push((Hit::CtxPanel, card));
+    ui.r.fill_round(card, 10.0, ui.p.surface);
+    ui.r
+        .stroke_round(card.inset(0.5), 9.5, 1.0, ui.p.border_strong);
+
+    for (index, label) in labels.iter().enumerate() {
+        let row = Rect::new(
+            card.left + 4.0,
+            card.top + pad + index as f32 * opt_h,
+            card.width() - 8.0,
+            opt_h,
+        );
+        let (hovered, t) = ui.interact_at(hits[index], "ctx.option", index as u32, row);
+        if t > 0.01 || hovered {
+            ui.r
+                .fill_round(row, 7.0, ui.p.surface.mix(ui.p.surface_hover, t.max(0.6)));
+        }
+        let is_delete = index == 2;
+        let color = if is_delete {
+            ui.p.danger
+        } else if hovered {
+            ui.p.text
+        } else {
+            ui.p.text_muted.mix(ui.p.text, 0.45)
+        };
+        ui.r.text(
+            label,
+            font.clone(),
+            Rect::new(
+                row.left + 12.0,
+                row.top + (row.height() - 18.0) / 2.0,
+                row.width() - 20.0,
+                18.0,
+            ),
+            color,
+        );
+    }
+}
+
+impl Panel {
     fn activate(&mut self, hit: Hit) -> Option<Hit> {
         // A confirmation card only answers its own two buttons.
         if self.confirm.is_some() && !matches!(hit, Hit::ConfirmOk | Hit::ConfirmCancel) {
             return None;
         }
+        if self.ctx_menu.is_some() {
+            if matches!(hit, Hit::CtxOpen(_) | Hit::CtxCopy(_) | Hit::CtxDelete(_)) {
+                self.ctx_menu = None;
+                return Some(hit);
+            }
+            if hit == Hit::CtxPanel {
+                return None;
+            }
+            self.ctx_menu = None;
+            return None;
+        }
+        if let Some(open) = self.open_select {
+            if option_belongs(open, hit) {
+                self.open_select = None;
+                return Some(hit);
+            }
+            if hit == Hit::SelectPanel {
+                return None;
+            }
+            if let Some(next) = select_for_trigger(hit) {
+                self.open_select = if next == open { None } else { Some(next) };
+                return None;
+            }
+            // Any other click closes the menu and is swallowed so it does not
+            // activate the control underneath.
+            self.open_select = None;
+            return None;
+        }
+        if let Some(select) = select_for_trigger(hit) {
+            self.ctx_menu = None;
+            self.hex_edit = None;
+            self.open_select = Some(select);
+            return None;
+        }
         match hit {
+            Hit::AccentHex | Hit::BackgroundHex => {
+                let field = if matches!(hit, Hit::AccentHex) {
+                    ColorField::Accent
+                } else {
+                    ColorField::Background
+                };
+                let palette = palette();
+                let current = match field {
+                    ColorField::Accent => palette.accent.to_hex(),
+                    ColorField::Background => palette.bg_top.to_hex(),
+                };
+                self.hex_edit = Some(HexEdit {
+                    field,
+                    buf: theme::hex_string(current)
+                        .trim_start_matches('#')
+                        .to_string(),
+                    fresh: true,
+                });
+                None
+            }
             Hit::Settings => {
                 self.start_page_switch(1.0);
                 self.page = Page::Settings;
@@ -642,10 +1158,99 @@ fn update(f: impl FnOnce(&mut Settings)) {
     });
 }
 
+fn commit_hex_edit(panel: &mut Panel) {
+    let Some(edit) = panel.hex_edit.take() else {
+        return;
+    };
+    if edit.buf.len() == 6 {
+        if let Some(rgb) = theme::parse_hex(&edit.buf) {
+            set_custom_color(edit.field, rgb);
+        }
+    }
+}
+
+fn set_custom_color(field: ColorField, rgb: u32) {
+    let hex = theme::hex_string(rgb);
+    update(|s| match field {
+        ColorField::Accent => s.accent = hex,
+        ColorField::Background => s.background = hex,
+    });
+}
+
+fn apply_color_preset(field: ColorField, index: usize) {
+    let hex = match field {
+        ColorField::Accent => ACCENT_PRESETS.get(index),
+        ColorField::Background => BACKGROUND_PRESETS.get(index),
+    };
+    if let Some(hex) = hex {
+        update(|s| match field {
+            ColorField::Accent => s.accent = (*hex).to_string(),
+            ColorField::Background => s.background = (*hex).to_string(),
+        });
+    }
+    PANEL.with(|c| {
+        if let Some(p) = c.borrow_mut().as_mut() {
+            p.hex_edit = None;
+        }
+    });
+}
+
+fn handle_hex_char(panel: &mut Panel, ch: char) -> (bool, Option<(ColorField, u32)>) {
+    if panel.hex_edit.is_none() {
+        return (false, None);
+    }
+    match ch {
+        '\x1b' => {
+            panel.hex_edit = None;
+            (true, None)
+        }
+        '\x08' => {
+            if let Some(edit) = panel.hex_edit.as_mut() {
+                if edit.fresh {
+                    edit.buf.clear();
+                    edit.fresh = false;
+                } else {
+                    edit.buf.pop();
+                }
+            }
+            (true, None)
+        }
+        '\r' | '\n' => {
+            if let Some(edit) = panel.hex_edit.as_ref() {
+                if edit.buf.len() == 6 {
+                    if let Some(rgb) = theme::parse_hex(&edit.buf) {
+                        let field = edit.field;
+                        panel.hex_edit = None;
+                        return (true, Some((field, rgb)));
+                    }
+                }
+            }
+            (true, None)
+        }
+        c if c.is_ascii_hexdigit() => {
+            if let Some(edit) = panel.hex_edit.as_mut() {
+                if edit.fresh {
+                    edit.buf.clear();
+                    edit.fresh = false;
+                }
+                if edit.buf.len() < 6 {
+                    edit.buf.push(c.to_ascii_uppercase());
+                }
+            }
+            (true, None)
+        }
+        _ => (false, None),
+    }
+}
+
 /// Put every preference back to its default. The onboarding flags and the
 /// capture history are kept so a reset does not replay the guide.
 fn reset_all_settings() {
-    crate::autostart::set(false);
+    let defaults = storage::Settings::default();
+    crate::autostart::set(defaults.start_with_windows);
+    if state::with(|s| s.settings.disable_snipping_tool) {
+        crate::snipping::set_enabled(defaults.disable_snipping_tool);
+    }
     let controller = state::with(|s| {
         let welcome = s.settings.welcome_seen;
         let hint = s.settings.editor_hint_seen;
@@ -684,6 +1289,17 @@ fn set_listening(binding: Option<Bind>) {
     });
 }
 
+/// Window recording a hotkey, if any. The Print Screen hook delivers the key
+/// there while it is swallowing the system event.
+pub fn binding_listener() -> Option<HWND> {
+    PANEL.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .filter(|p| p.listening.is_some())
+            .map(|p| p.hwnd)
+    })
+}
+
 fn invalidate() {
     let hwnd = PANEL.with(|c| {
         c.borrow_mut().as_mut().map(|p| {
@@ -700,8 +1316,6 @@ fn invalidate() {
 
 /// Run a settings action. Modal work lives here, outside any panel borrow.
 fn action(hit: Hit) {
-    let settings = state::with(|s| s.settings.clone());
-
     match hit {
         Hit::CaptureArea => {
             hide();
@@ -712,6 +1326,14 @@ fn action(hit: Hit) {
             hide();
             Command::CaptureFullscreen.post(state::with(|s| s.controller));
             return;
+        }
+        Hit::OpenFolder => {
+            let dir = state::with(|s| s.settings.output_dir());
+            files::open(&dir.to_string_lossy());
+        }
+        Hit::OpenRecordings => {
+            let dir = state::with(|s| s.settings.recordings_dir());
+            files::open(&dir.to_string_lossy());
         }
         Hit::LangEn => {
             update(|s| s.language = "en".into());
@@ -724,6 +1346,8 @@ fn action(hit: Hit) {
         Hit::ThemeSystem => update(|s| s.theme = ThemeMode::System),
         Hit::ThemeDark => update(|s| s.theme = ThemeMode::Dark),
         Hit::ThemeLight => update(|s| s.theme = ThemeMode::Light),
+        Hit::AccentPreset(index) => apply_color_preset(ColorField::Accent, index),
+        Hit::BackgroundPreset(index) => apply_color_preset(ColorField::Background, index),
         Hit::StarGithub => files::open_url(crate::update::REPO_URL),
         Hit::WelcomeDone => update(|s| s.welcome_seen = true),
         Hit::ToggleCopy => update(|s| s.copy_to_clipboard = !s.copy_to_clipboard),
@@ -731,7 +1355,6 @@ fn action(hit: Hit) {
         Hit::ToggleCursor => update(|s| s.include_cursor = !s.include_cursor),
         Hit::BlurPixelate => update(|s| s.blur_style = BlurStyle::Pixelate),
         Hit::BlurGaussian => update(|s| s.blur_style = BlurStyle::Gaussian),
-        Hit::BlurFrosted => update(|s| s.blur_style = BlurStyle::Frosted),
         Hit::ToggleSound => update(|s| s.play_sound = !s.play_sound),
         Hit::SoundVolume => {
             storage::save_settings(&state::with(|s| s.settings.clone()));
@@ -741,16 +1364,15 @@ fn action(hit: Hit) {
         }
         Hit::ToggleToast => update(|s| s.show_toast = !s.show_toast),
         Hit::ToggleAutostart => {
-            let enabled = !autostart::is_enabled();
+            let enabled = !state::with(|s| s.settings.start_with_windows);
             autostart::set(enabled);
             update(|s| s.start_with_windows = enabled);
         }
-        Hit::PickFolder => {
-            let owner = PANEL.with(|c| c.borrow().as_ref().map(|p| p.hwnd).unwrap_or_default());
-            let current = settings.output_dir().to_string_lossy().to_string();
-            if let Some(path) = dialogs::pick_folder(owner, &current) {
-                update(|s| s.save_dir = path);
-            }
+        Hit::ToggleSnippingTool => {
+            let disabled = !state::with(|s| s.settings.disable_snipping_tool);
+            update(|s| s.disable_snipping_tool = disabled);
+            crate::snipping::set_enabled(disabled);
+            crate::controller::trace(&format!("settings: disable snipping tool={disabled}"));
         }
         Hit::PatternShort => update(|s| s.filename_pattern = "clipo_{date}_{time}".into()),
         Hit::PatternLong => update(|s| s.filename_pattern = "Screenshot {date} {time}".into()),
@@ -770,6 +1392,13 @@ fn action(hit: Hit) {
                 files::reveal(&path);
             }
         }
+        Hit::CtxOpen(index) => {
+            if let Some(path) = state::with(|s| s.history.get(index).map(|e| e.path.clone())) {
+                files::open(&path);
+            }
+        }
+        Hit::CtxCopy(index) => copy_recent(index),
+        Hit::CtxDelete(index) => delete_recent(index),
         Hit::BindArea | Hit::BindFullscreen | Hit::BindPanel | Hit::BindRecord => {
             let bind = match hit {
                 Hit::BindArea => Bind::Area,
@@ -786,6 +1415,7 @@ fn action(hit: Hit) {
             PANEL.with(|c| {
                 if let Some(p) = c.borrow_mut().as_mut() {
                     p.confirm = Some(Confirm::Hotkeys);
+                    p.open_select = None;
                 }
             });
         }
@@ -793,6 +1423,7 @@ fn action(hit: Hit) {
             PANEL.with(|c| {
                 if let Some(p) = c.borrow_mut().as_mut() {
                     p.confirm = Some(Confirm::Settings);
+                    p.open_select = None;
                 }
             });
         }
@@ -847,6 +1478,80 @@ fn action(hit: Hit) {
     invalidate();
 }
 
+fn copy_recent(index: usize) {
+    let Some((path, kind)) =
+        state::with(|s| s.history.get(index).map(|e| (e.path.clone(), e.kind)))
+    else {
+        return;
+    };
+    if !std::path::Path::new(&path).exists() {
+        return;
+    }
+    let copied = if kind == storage::HistoryKind::Screenshot {
+        match crate::clipboard::decode_image_file(&path) {
+            Ok(frame) => crate::clipboard::copy_image_file(&frame, &path),
+            Err(error) => {
+                crate::controller::trace(&format!("panel: decode for copy failed: {error:?}"));
+                crate::clipboard::copy_file(&path)
+            }
+        }
+    } else {
+        crate::clipboard::copy_file(&path)
+    };
+    match copied {
+        Ok(()) => {
+            let name = std::path::Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            crate::toast::show(
+                crate::toast::Kind::Success,
+                &i18n::t("toast.copied"),
+                Some(&name),
+            );
+        }
+        Err(error) => {
+            crate::controller::trace(&format!("panel: copy recent failed: {error:?}"));
+            crate::toast::show(
+                crate::toast::Kind::Error,
+                &i18n::t("toast.copy_failed"),
+                None,
+            );
+        }
+    }
+}
+
+fn delete_recent(index: usize) {
+    let Some(path) = state::with(|s| s.history.get(index).map(|e| e.path.clone())) else {
+        return;
+    };
+    let file = std::path::Path::new(&path);
+    if file.exists() {
+        if let Err(error) = std::fs::remove_file(file) {
+            crate::controller::trace(&format!("panel: delete recent failed: {error:?}"));
+            crate::toast::show(
+                crate::toast::Kind::Error,
+                &i18n::t("toast.delete_failed"),
+                None,
+            );
+            return;
+        }
+    }
+    state::with(|s| {
+        if s.history.get(index).map(|e| e.path.as_str()) == Some(path.as_str()) {
+            s.history.remove(index);
+        }
+        storage::save_history(&s.history);
+    });
+    PANEL.with(|cell| {
+        if let Some(panel) = cell.borrow_mut().as_mut() {
+            panel.saved_sizes = None;
+            panel.ctx_menu = None;
+        }
+    });
+    crate::controller::trace(&format!("panel: deleted recent {path}"));
+}
+
 /// Drop recent rows over the configured history limit and save the list.
 fn trim_history() {
     state::with(|s| {
@@ -891,17 +1596,65 @@ fn stepper(
     value: &str,
 ) {
     let size = rect.height();
-    let left = Rect::new(rect.left, rect.top, size, size);
-    let right = Rect::new(rect.right - size, rect.top, size, size);
+    let left = Rect::new(rect.left, rect.top, 28.0, size);
+    let right = Rect::new(rect.right - 28.0, rect.top, 28.0, size);
     let middle = Rect::new(
-        left.right + 4.0,
+        left.right + 2.0,
         rect.top,
-        right.left - left.right - 8.0,
+        (right.left - left.right - 4.0).max(1.0),
         rect.height(),
     );
-    ui.button(minus.0, minus.1, left, "-", false);
-    ui.text_centered(value, Font::new(TEXT_FAMILY, 11.5).bold(), middle, ui.p.text);
-    ui.button(plus.0, plus.1, right, "+", false);
+    let (_, mt) = ui.interact(minus.0, minus.1, left);
+    let (_, pt) = ui.interact(plus.0, plus.1, right);
+    ui.text_centered(
+        "-",
+        Font::new(TEXT_FAMILY, 15.0),
+        left,
+        ui.p.text_muted.mix(ui.p.text, mt),
+    );
+    ui.text_centered(
+        value,
+        Font::new(TEXT_FAMILY, 12.0).bold(),
+        middle,
+        ui.p.text,
+    );
+    ui.text_centered(
+        "+",
+        Font::new(TEXT_FAMILY, 15.0),
+        right,
+        ui.p.text_muted.mix(ui.p.text, pt),
+    );
+}
+
+fn home_row_hover(ui: &mut Ui<'_, Hit>, row: Rect, t: f32) {
+    if t <= 0.01 {
+        return;
+    }
+    let band = Rect::new(
+        row.left,
+        row.top + 5.0,
+        row.width(),
+        row.height() - 10.0,
+    );
+    ui.r.fill_round(
+        band,
+        band.height() / 2.0,
+        ui.p.surface_hover.alpha(0.65 * t),
+    );
+}
+
+fn home_key_chip(ui: &mut Ui<'_, Hit>, right: f32, center_y: f32, text: &str) {
+    let font = Font::new(TEXT_FAMILY, 9.5);
+    let (mw, _) = ui.r.measure(text, &font, 1_000.0);
+    let w = (mw + 14.0).max(30.0);
+    let chip = Rect::new(right - w, center_y - 11.0, w, 22.0);
+    ui.r.stroke_round(
+        chip.inset(0.5),
+        6.5,
+        1.0,
+        ui.p.border.mix(ui.p.border_strong, 0.35),
+    );
+    ui.text_centered(text, font, chip, ui.p.text_muted);
 }
 
 fn draw_home(
@@ -916,16 +1669,14 @@ fn draw_home(
 ) {
     match logo {
         Some(bitmap) => {
-            ui.r.bitmap(
-                bitmap,
-                root.at(20.0, 17.0, logo_width, LOGO_HEIGHT),
-            );
+            ui.r
+                .bitmap(bitmap, root.at(24.0, 21.0, logo_width, LOGO_HEIGHT));
         }
         None => {
             ui.text(
                 "clipo",
-                Font::new(DISPLAY_FAMILY, 20.0).bold(),
-                root.at(20.0, 16.0, 160.0, 26.0),
+                Font::new(DISPLAY_FAMILY, 24.0).bold(),
+                root.at(24.0, 18.0, 160.0, 28.0),
                 ui.p.text,
             );
         }
@@ -933,43 +1684,40 @@ fn draw_home(
     let tagline = i18n::t("app.tagline");
     ui.text(
         &tagline,
-        Font::new(TEXT_FAMILY, 11.0),
-        root.at(21.0, 42.0, 200.0, 16.0),
-        ui.p.text_faint,
+        Font::new(TEXT_FAMILY, 10.0),
+        root.at(25.0, 46.0, 230.0, 14.0),
+        ui.p.text_muted.mix(ui.p.text_faint, 0.35),
     );
 
-    
     ui.glyph_button(
         Hit::Help,
         "g.help",
-        root.at(PANEL_W - 20.0 - 28.0 - 68.0, 14.0, 28.0, 28.0),
+        root.at(PANEL_W - 24.0 - 28.0 - 68.0, 18.0, 28.0, 28.0),
         "circle-help",
     );
     ui.glyph_button(
         Hit::StarGithub,
         "g.star",
-        root.at(PANEL_W - 20.0 - 28.0 - 34.0, 14.0, 28.0, 28.0),
+        root.at(PANEL_W - 24.0 - 28.0 - 34.0, 18.0, 28.0, 28.0),
         "star",
     );
     ui.glyph_button(
         Hit::Settings,
         "g.settings",
-        root.at(PANEL_W - 20.0 - 28.0, 14.0, 28.0, 28.0),
+        root.at(PANEL_W - 24.0 - 28.0, 18.0, 28.0, 28.0),
         "settings",
     );
 
     let shot_hotkey = hotkey_label("capture_area");
-    ui.action_card(
-        Hit::CaptureArea,
-        "card.capture",
-        root.at(16.0, 78.0, PANEL_W - 32.0, 86.0),
-        &i18n::t("panel.capture"),
-        &i18n::t("panel.capture_hint"),
-        Some(&shot_hotkey),
-        true,
-    );
 
-    let half = (PANEL_W - 32.0 - 12.0) / 2.0;
+    let row_left = 24.0;
+    let row_width = PANEL_W - 48.0;
+    let row_h = 53.0;
+    let row_pad = 12.0;
+    let icon_x = row_left + row_pad;
+    let text_x = icon_x + 30.0;
+    let key_right = row_left + row_width - row_pad;
+    let title_y_offset = (row_h - 18.0) / 2.0;
     let recording = crate::record::is_recording();
     let record_title = if recording {
         i18n::t("panel.recording")
@@ -986,107 +1734,211 @@ fn draw_home(
             key
         }
     };
-    ui.mini_card(
-        Hit::Record,
-        "card.record",
-        root.at(16.0, 174.0, half, 84.0),
-        &record_title,
-        crate::panel::ui::MiniGlyph::Record,
-        Some(&record_chip),
-    );
-    ui.mini_card(
-        Hit::CaptureFullscreen,
-        "card.full",
-        root.at(16.0 + half + 12.0, 174.0, half, 84.0),
-        &i18n::t("panel.fullscreen"),
-        crate::panel::ui::MiniGlyph::Screen,
-        None,
-    );
+    let full_chip = hotkey_label("capture_fullscreen");
 
-    ui.section_label(
-        root.at(20.0, 274.0, 200.0, 18.0),
-        &i18n::t("panel.recent"),
+    ui.divider(row_left, 78.0, row_width);
+
+    let shot_row = Rect::new(row_left, 78.0, row_width, row_h);
+    let (_, shot_t) = ui.interact(Hit::CaptureArea, "row.capture", shot_row);
+    home_row_hover(ui, shot_row, shot_t);
+    ui.r.icon(
+        "camera",
+        Rect::new(icon_x, shot_row.top, 18.0, row_h),
+        17.0,
+        ui.p.text_muted.mix(ui.p.text, shot_t * 0.6),
     );
+    ui.text(
+        &i18n::t("panel.capture"),
+        Font::new(TEXT_FAMILY, 13.5),
+        Rect::new(text_x, shot_row.top + title_y_offset, 220.0, 18.0),
+        ui.p.text,
+    );
+    if !shot_hotkey.trim().is_empty() {
+        home_key_chip(ui, key_right, shot_row.top + row_h / 2.0, &shot_hotkey);
+    }
+    ui.divider(row_left, 78.0 + row_h, row_width);
+
+    let record_row = Rect::new(row_left, 131.0, row_width, row_h);
+    let (_, record_t) = ui.interact(Hit::Record, "row.record", record_row);
+    home_row_hover(ui, record_row, record_t);
+    ui.r.icon(
+        "tv-minimal-play",
+        Rect::new(icon_x, record_row.top, 18.0, row_h),
+        17.0,
+        if recording {
+            ui.p.danger
+        } else {
+            ui.p.text_muted.mix(ui.p.text, record_t * 0.6)
+        },
+    );
+    ui.text(
+        &record_title,
+        Font::new(TEXT_FAMILY, 13.5),
+        Rect::new(text_x, record_row.top + title_y_offset, 220.0, 18.0),
+        ui.p.text,
+    );
+    home_key_chip(
+        ui,
+        key_right,
+        record_row.top + row_h / 2.0,
+        &record_chip,
+    );
+    ui.divider(row_left, 131.0 + row_h, row_width);
+
+    let full_row = Rect::new(row_left, 184.0, row_width, row_h);
+    let (_, full_t) = ui.interact(Hit::CaptureFullscreen, "row.full", full_row);
+    home_row_hover(ui, full_row, full_t);
+    ui.r.icon(
+        "monitor",
+        Rect::new(icon_x, full_row.top, 18.0, row_h),
+        17.0,
+        ui.p.text_muted.mix(ui.p.text, full_t * 0.6),
+    );
+    ui.text(
+        &i18n::t("panel.fullscreen"),
+        Font::new(TEXT_FAMILY, 13.5),
+        Rect::new(text_x, full_row.top + title_y_offset, 220.0, 18.0),
+        ui.p.text,
+    );
+    if !full_chip.trim().is_empty() {
+        home_key_chip(
+            ui,
+            key_right,
+            full_row.top + row_h / 2.0,
+            &full_chip,
+        );
+    }
+    ui.divider(row_left, 184.0 + row_h, row_width);
+
+    // Recent header and folder shortcut.
+    let recent_y = 256.0;
+    ui.text(
+        &i18n::t("panel.recent"),
+        Font::new(TEXT_FAMILY, 11.0).bold(),
+        Rect::new(row_left, recent_y, 200.0, 18.0),
+        ui.p.text_muted,
+    );
+    let link_font = Font::new(TEXT_FAMILY, 10.5);
+    let links = [
+        (
+            Hit::OpenFolder,
+            "home.open_images",
+            i18n::t("panel.open_images"),
+        ),
+        (
+            Hit::OpenRecordings,
+            "home.open_recordings",
+            i18n::t("panel.open_videos"),
+        ),
+    ];
+    let icon_w = 12.0;
+    let icon_gap = 4.0;
+    let link_gap = 12.0;
+    let widths: Vec<f32> = links
+        .iter()
+        .map(|(_, _, label)| ui.r.measure(label, &link_font, 500.0).0)
+        .collect();
+    let total: f32 = widths.iter().sum::<f32>()
+        + links.len() as f32 * (icon_w + icon_gap)
+        + link_gap * (links.len() - 1) as f32;
+    let mut x = root.right - 24.0 - total;
+    for ((hit, key, label), w) in links.into_iter().zip(widths) {
+        let link_w = icon_w + icon_gap + w;
+        let link_rect = Rect::new(x - 4.0, recent_y - 5.0, link_w + 8.0, 24.0);
+        let (_, link_t) = ui.interact(hit, key, link_rect);
+        let color = ui.p.text_faint.mix(ui.p.text, link_t);
+        ui.r.icon(
+            "folder",
+            Rect::new(x, recent_y + 1.0, 14.0, 14.0),
+            12.0,
+            color,
+        );
+        ui.text(
+            &label,
+            link_font.clone(),
+            Rect::new(x + icon_w + icon_gap, recent_y, w + 1.0, 16.0),
+            color,
+        );
+        x += link_w + link_gap;
+    }
 
     if history.is_empty() {
-        let card = root.at(16.0, 296.0, PANEL_W - 32.0, 150.0);
-        ui.card(card, 18.0);
-        ui.text_centered(
+        ui.text(
             &i18n::t("panel.empty"),
             Font::new(TEXT_FAMILY, 12.5).bold(),
-            card.at(0.0, 46.0, card.width(), 20.0),
+            Rect::new(row_left, 287.0, 300.0, 18.0),
             ui.p.text_muted,
         );
         let hint = i18n::t("panel.empty_hint").replace("{hotkey}", &shot_hotkey);
-        ui.text_centered(
+        ui.text(
             &hint,
-            Font::new(TEXT_FAMILY, 11.0),
-            card.at(0.0, 70.0, card.width(), 20.0),
+            Font::new(TEXT_FAMILY, 10.5),
+            Rect::new(row_left, 309.0, 300.0, 16.0),
             ui.p.text_faint,
         );
     } else {
-        let mut y = 296.0;
-        for (index, (path, w, h, kind, duration, size)) in history.iter().enumerate() {
-            let row = root.at(16.0, y, PANEL_W - 32.0, 64.0);
-            let (hovered, t) = ui.interact_at(Hit::Recent(index), "row.recent", index as u32, row);
-            ui.card_hover(row, 16.0, t);
-            let thumb = row.at(8.0, 8.0, 84.0, 48.0);
-            ui.r.fill_round(thumb, 11.0, ui.p.surface_active);
-
+        for (index, (path, _w, _h, kind, duration, _size)) in
+            history.iter().take(HOME_SLOTS).enumerate()
+        {
+            let col = (index % 2) as f32;
+            let row = (index / 2) as f32;
+            let cell = Rect::new(
+                row_left + col * (HOME_THUMB_W + HOME_GAP),
+                HOME_GRID_TOP + row * (HOME_THUMB_H + HOME_GAP),
+                HOME_THUMB_W,
+                HOME_THUMB_H,
+            );
+            let (hovered, t) = ui.interact_at(Hit::Recent(index), "tile.recent", index as u32, cell);
+            ui.r.fill_round(cell, 10.0, ui.p.surface_active);
             match thumbs.get(index).and_then(|t| t.as_ref()) {
-                Some(bitmap) => {
-                    // Already cropped, scaled and corner-rounded.
-                    ui.r.bitmap(bitmap, thumb);
-                }
+                Some(bitmap) => ui.r.bitmap(bitmap, cell),
                 None => {
                     let label = if *kind == storage::HistoryKind::Recording {
                         "MP4"
+                    } else if std::path::Path::new(path)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("jpg"))
+                    {
+                        "JPG"
                     } else {
                         "PNG"
                     };
-                    ui.text_centered(label, Font::new(TEXT_FAMILY, 9.5), thumb, ui.p.text_faint);
+                    ui.text_centered(label, Font::new(TEXT_FAMILY, 9.5), cell, ui.p.text_faint);
                 }
             }
-
-            let name = std::path::Path::new(path)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            ui.text(
-                &name,
-                Font::new(TEXT_FAMILY, 12.0),
-                row.at(102.0, 14.0, row.width() - 122.0, 18.0),
-                ui.p.text,
+            ui.r.stroke_round(
+                cell.inset(0.5),
+                9.5,
+                1.0,
+                ui.p.border.mix(ui.p.border_strong, t),
             );
-            let meta = if *kind == storage::HistoryKind::Recording {
-                format!(
-                    "{}  -  {}",
-                    format_duration(duration.unwrap_or(0) as u64),
-                    format_size(*size)
-                )
-            } else {
-                format!("{w} × {h}")
-            };
-            ui.text(
-                &meta,
-                Font::new(TEXT_FAMILY, 10.5),
-                row.at(102.0, 34.0, row.width() - 122.0, 16.0),
-                ui.p.text_faint,
-            );
-            // A folder button on hover; a plain click opens the file itself.
-            if hovered {
-                let button = Rect::new(row.right - 44.0, row.top + 18.0, 28.0, 28.0);
-                ui.glyph_button(Hit::RecentReveal(index), "g.reveal", button, "folder");
+            if *kind == storage::HistoryKind::Recording {
+                let dur = format_duration(duration.unwrap_or(0) as u64);
+                let font = Font::new(TEXT_FAMILY, 9.0).bold();
+                let (dw, _) = ui.r.measure(&dur, &font, 200.0);
+                let badge = Rect::new(cell.right - 6.0 - (dw + 10.0), cell.bottom - 22.0, dw + 10.0, 16.0);
+                ui.r.fill_round(badge, 4.0, crate::theme::Rgba::rgb(0x0C0A08).alpha(0.78));
+                ui.text_centered(&dur, font, badge, crate::theme::Rgba::rgb(0xF6F0E6));
             }
-            y += 72.0;
+            if hovered {
+                let button = Rect::new(cell.right - 30.0, cell.top + 6.0, 24.0, 24.0);
+                let (_, ht) = ui.interact(Hit::RecentReveal(index), "tile.reveal", button);
+                ui.r.fill_round(
+                    button,
+                    8.0,
+                    ui.p.primary.mix(ui.p.primary_hover, ht * 0.7),
+                );
+                ui.r.icon("folder", button, 13.0, ui.p.on_primary);
+            }
         }
     }
 
     let version = format!("v{}", env!("CARGO_PKG_VERSION"));
     ui.text(
         &version,
-        Font::new(TEXT_FAMILY, 10.5),
-        root.at(20.0, height - 30.0, 80.0, 16.0),
+        Font::new(TEXT_FAMILY, 10.0),
+        root.at(24.0, height - 29.0, 80.0, 16.0),
         ui.p.text_faint,
     );
 
@@ -1095,14 +1947,14 @@ fn draw_home(
     let images = format!("{} {}", i18n::t("panel.images"), format_size(image_bytes));
     let videos = format!("{} {}", i18n::t("panel.videos"), format_size(video_bytes));
     let sep = "·";
-    let small = Font::new(TEXT_FAMILY, 10.5);
+    let small = Font::new(TEXT_FAMILY, 10.0);
     let (iw, _) = ui.r.measure(&images, &small, 10_000.0);
     let (vw, _) = ui.r.measure(&videos, &small, 10_000.0);
     let (sw, _) = ui.r.measure(sep, &small, 10_000.0);
     let gap = 6.0;
     let total = iw + vw + sw + gap * 2.0;
-    let mut x = (root.right - 20.0 - total).max(92.0);
-    let y = height - 30.0;
+    let mut x = (root.right - 24.0 - total).max(96.0);
+    let y = height - 29.0;
     ui.text(
         &images,
         small.clone(),
@@ -1320,13 +2172,138 @@ fn welcome_card(
     *y += card_h + 8.0;
 }
 
+fn draw_color_row(
+    ui: &mut Ui<'_, Hit>,
+    row: Rect,
+    label: &str,
+    field: ColorField,
+    hex_edit: Option<(&str, bool)>,
+    current_hex: u32,
+    presets: &[&str],
+) {
+    ui.text(
+        label,
+        Font::new(TEXT_FAMILY, 12.5),
+        Rect::new(row.left + 2.0, row.top + 12.0, row.width() - 150.0, 18.0),
+        ui.p.text,
+    );
+    let field_rect = Rect::new(row.right - 88.0, row.top + 8.0, 88.0, 28.0);
+    let (hex_hit, hex_key, preset_key) = match field {
+        ColorField::Accent => (Hit::AccentHex, "accent.hex", "accent.preset"),
+        ColorField::Background => (Hit::BackgroundHex, "background.hex", "background.preset"),
+    };
+    let (field_hover, field_t) = ui.interact_at(hex_hit, hex_key, 0, field_rect);
+    let editing = hex_edit.is_some();
+    ui.r.fill_round(
+        field_rect,
+        7.0,
+        ui.p
+            .bg
+            .mix(ui.p.surface_hover, 0.55 + field_t * 0.25),
+    );
+    ui.r.stroke_round(
+        field_rect.inset(0.5),
+        6.5,
+        1.0,
+        if editing {
+            ui.p.accent
+        } else if field_hover {
+            ui.p.border_strong
+        } else {
+            ui.p.border
+        },
+    );
+    let shown_hex = match hex_edit {
+        Some((buf, _)) => format!("#{buf}"),
+        None => theme::hex_string(current_hex),
+    };
+    let hex_rect = Rect::new(
+        field_rect.left + 8.0,
+        field_rect.top + (field_rect.height() - 18.0) / 2.0,
+        field_rect.width() - 16.0,
+        18.0,
+    );
+    if matches!(hex_edit, Some((_, true))) {
+        ui.r.fill_round(
+            hex_rect.inset(1.0),
+            4.0,
+            ui.p.accent.alpha(0.28),
+        );
+    }
+    ui.text(
+        &shown_hex,
+        Font::new(TEXT_FAMILY, 11.5).bold(),
+        hex_rect,
+        ui.p.text,
+    );
+    let preview = Rect::new(field_rect.left - 20.0, row.top + 14.0, 16.0, 16.0);
+    let current = crate::theme::Rgba::rgb(current_hex);
+    if field == ColorField::Background {
+        ui.r.fill_round_vertical(
+            preview,
+            8.0,
+            current,
+            crate::theme::Rgba::rgb(0x000000),
+        );
+    } else {
+        ui.r.fill_round(preview, 8.0, current);
+    }
+    ui.r.stroke_round(
+        preview.inset(0.5),
+        7.5,
+        1.0,
+        ui.p.border_strong,
+    );
+
+    for (index, hex) in presets.iter().enumerate() {
+        let swatch = Rect::new(
+            row.left + 2.0 + index as f32 * 30.0,
+            row.top + 48.0,
+            22.0,
+            22.0,
+        );
+        let preset_hit = match field {
+            ColorField::Accent => Hit::AccentPreset(index),
+            ColorField::Background => Hit::BackgroundPreset(index),
+        };
+        let (hovered, t) =
+            ui.interact_at(preset_hit, preset_key, index as u32, swatch);
+        let Some(rgb) = theme::parse_hex(hex) else {
+            continue;
+        };
+        let color = crate::theme::Rgba::rgb(rgb);
+        let selected = rgb == current_hex;
+        let inner = swatch.inset(if selected { 3.0 } else { 2.0 });
+        ui.r.fill_round(
+            inner,
+            inner.height() / 2.0,
+            color.mix(crate::theme::Rgba::rgb(0xFFFFFF), t * 0.12),
+        );
+        if selected {
+            ui.r.stroke_round(swatch.inset(0.5), 10.5, 1.5, ui.p.text);
+        } else if hovered || t > 0.01 {
+            ui.r.stroke_round(
+                swatch.inset(0.5),
+                10.5,
+                1.0,
+                ui.p.border_strong.mix(ui.p.text, t * 0.4),
+            );
+        } else {
+            ui.r.stroke_round(swatch.inset(0.5), 10.5, 1.0, ui.p.border);
+        }
+    }
+    ui.divider(row.left, row.top + row.height() - 1.0, row.width());
+}
+
 fn draw_settings(
     ui: &mut Ui<'_, Hit>,
     root: Rect,
     scroll: f32,
     listening: Option<Bind>,
+    open_select: Option<Select>,
+    hex_edit: Option<(ColorField, &str, bool)>,
     height: f32,
-) -> f32 {
+) -> (f32, [Option<Rect>; 5]) {
     ui.glyph_button(
         Hit::Home,
         "g.back",
@@ -1335,48 +2312,89 @@ fn draw_settings(
     );
     ui.text(
         &i18n::t("settings.title"),
-        Font::new(DISPLAY_FAMILY, 16.0).bold(),
-        root.at(50.0, 16.0, 200.0, 24.0),
+        Font::new(DISPLAY_FAMILY, 20.0).bold(),
+        root.at(50.0, 15.0, 240.0, 28.0),
         ui.p.text,
     );
 
-    let content = Rect::new(16.0, 62.0, PANEL_W - 32.0, height - 62.0 - 16.0);
+    let content = Rect::new(24.0, 62.0, PANEL_W - 48.0, height - 62.0 - 16.0);
     ui.r.push_clip(content);
     ui.clip = content;
 
     let settings = state::with(|s| s.settings.clone());
+    let mut select_rects: [Option<Rect>; 5] = [None; 5];
     let mut y = content.top - scroll;
 
     // -- general ------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.general"));
-    let mut col = card(ui, content, y, &[54.0, 54.0, 54.0, 54.0]);
+    let mut col = card(
+        ui,
+        content,
+        y,
+        &[54.0, 54.0, 86.0, 86.0, 54.0, 54.0],
+    );
     let mut ry = col.top;
 
     let row = Rect::new(col.left, ry, col.width(), 54.0);
     setting_row(ui, row, &i18n::t("settings.language"), None, true);
-    let seg = Rect::new(row.right - 96.0, row.top + 13.0, 96.0, 28.0);
-    let selected = if settings.language == "tr" { 1 } else { 0 };
-    ui.segmented(&[Hit::LangEn, Hit::LangTr], seg, &["EN", "TR"], selected);
+    let choice = Rect::new(row.right - 140.0, row.top, 140.0, 54.0);
+    select_rects[Select::Language.index()] = Some(choice);
+    let model = select_options(Select::Language, &settings);
+    ui.select_trigger(
+        Hit::SelectLanguage,
+        "select.language",
+        choice,
+        &model.labels[model.selected],
+        open_select == Some(Select::Language),
+    );
     ry += 54.0;
 
     let row = Rect::new(col.left, ry, col.width(), 54.0);
     setting_row(ui, row, &i18n::t("settings.theme"), None, true);
-    let seg = Rect::new(row.right - 186.0, row.top + 13.0, 186.0, 28.0);
-    let selected = match settings.theme {
-        ThemeMode::System => 0,
-        ThemeMode::Dark => 1,
-        ThemeMode::Light => 2,
-    };
-    let sys = i18n::t("settings.theme.system");
-    let dark = i18n::t("settings.theme.dark");
-    let light = i18n::t("settings.theme.light");
-    ui.segmented(
-        &[Hit::ThemeSystem, Hit::ThemeDark, Hit::ThemeLight],
-        seg,
-        &[sys.as_str(), dark.as_str(), light.as_str()],
-        selected,
+    let choice = Rect::new(row.right - 140.0, row.top, 140.0, 54.0);
+    select_rects[Select::Theme.index()] = Some(choice);
+    let model = select_options(Select::Theme, &settings);
+    ui.select_trigger(
+        Hit::SelectTheme,
+        "select.theme",
+        choice,
+        &model.labels[model.selected],
+        open_select == Some(Select::Theme),
     );
     ry += 54.0;
+
+    // Accent and background colours: presets plus a hex field to type into.
+    let row = Rect::new(col.left, ry, col.width(), 86.0);
+    let accent_edit = match hex_edit {
+        Some((ColorField::Accent, buf, fresh)) => Some((buf, fresh)),
+        _ => None,
+    };
+    draw_color_row(
+        ui,
+        row,
+        &i18n::t("settings.accent"),
+        ColorField::Accent,
+        accent_edit,
+        ui.p.accent.to_hex(),
+        &ACCENT_PRESETS,
+    );
+    ry += 86.0;
+
+    let row = Rect::new(col.left, ry, col.width(), 86.0);
+    let background_edit = match hex_edit {
+        Some((ColorField::Background, buf, fresh)) => Some((buf, fresh)),
+        _ => None,
+    };
+    draw_color_row(
+        ui,
+        row,
+        &i18n::t("settings.background"),
+        ColorField::Background,
+        background_edit,
+        ui.p.bg_top.to_hex(),
+        &BACKGROUND_PRESETS,
+    );
+    ry += 86.0;
 
     let row = Rect::new(col.left, ry, col.width(), 54.0);
     setting_row_reserved(
@@ -1409,16 +2427,16 @@ fn draw_settings(
         "h.autostart",
         "v.autostart",
         Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
-        autostart::is_enabled(),
+        settings.start_with_windows,
     );
     y = col.bottom + 18.0;
 
     // -- capture ------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.capture"));
     let capture_rows: &[f32] = if settings.blur_style == BlurStyle::Gaussian {
-        &[54.0, 54.0, 44.0]
+        &[54.0, 54.0, 44.0, 54.0]
     } else {
-        &[54.0, 54.0]
+        &[54.0, 54.0, 54.0]
     };
     col = card(ui, content, y, capture_rows);
     let mut ry = col.top;
@@ -1435,21 +2453,16 @@ fn draw_settings(
 
     // The Blur tool's look, used the next time the quick editor opens.
     let row = Rect::new(col.left, ry, col.width(), 54.0);
-    setting_row(ui, row, &i18n::t("settings.blur_style"), None, false);
-    let seg = Rect::new(row.right - 186.0, row.top + 13.0, 186.0, 28.0);
-    let selected = match settings.blur_style {
-        BlurStyle::Pixelate => 0,
-        BlurStyle::Gaussian => 1,
-        BlurStyle::Frosted => 2,
-    };
-    let pixel = i18n::t("settings.blur.pixelate");
-    let smooth = i18n::t("settings.blur.gaussian");
-    let frosted = i18n::t("settings.blur.frosted");
-    ui.segmented(
-        &[Hit::BlurPixelate, Hit::BlurGaussian, Hit::BlurFrosted],
-        seg,
-        &[pixel.as_str(), smooth.as_str(), frosted.as_str()],
-        selected,
+    setting_row(ui, row, &i18n::t("settings.blur_style"), None, true);
+    let choice = Rect::new(row.right - 140.0, row.top, 140.0, 54.0);
+    select_rects[Select::Blur.index()] = Some(choice);
+    let model = select_options(Select::Blur, &settings);
+    ui.select_trigger(
+        Hit::SelectBlur,
+        "select.blur",
+        choice,
+        &model.labels[model.selected],
+        open_select == Some(Select::Blur),
     );
     ry += 54.0;
 
@@ -1459,32 +2472,51 @@ fn draw_settings(
         ui.text(
             &i18n::t("settings.gaussian_density"),
             Font::new(TEXT_FAMILY, 11.0),
-            row.at(16.0, 14.0, 130.0, 16.0),
+            row.at(2.0, 14.0, 130.0, 16.0),
             ui.p.text_muted,
         );
         let value = settings.gaussian_density;
         ui.slider(
             Hit::GaussianDensity,
             "h.gauss",
-            Rect::new(row.left + 150.0, row.top + 8.0, row.width() - 206.0, 28.0),
+            Rect::new(row.left + 136.0, row.top + 8.0, row.width() - 190.0, 28.0),
             value,
         );
         let percent = format!("{value}%");
         ui.text(
             &percent,
             Font::new(TEXT_FAMILY, 11.0),
-            row.at(row.width() - 46.0, 14.0, 42.0, 16.0),
+            row.at(row.width() - 44.0, 14.0, 42.0, 16.0),
             ui.p.text_faint,
         );
+        ui.divider(row.left, row.top + row.height() - 1.0, row.width());
         ry += 44.0;
     }
+
+    // Keep Print Screen for clipo instead of Windows Snipping Tool.
+    let row = Rect::new(col.left, ry, col.width(), 54.0);
+    setting_row(
+        ui,
+        row,
+        &i18n::t("settings.disable_snipping_tool"),
+        Some(&i18n::t("settings.disable_snipping_tool.hint")),
+        false,
+    );
+    ui.toggle(
+        Hit::ToggleSnippingTool,
+        "h.snip",
+        "v.snip",
+        Rect::new(row.right - 46.0, row.top + 14.0, 46.0, 26.0),
+        settings.disable_snipping_tool,
+    );
+    ry += 54.0;
     let _ = ry;
     y = col.bottom + 18.0;
 
     // -- output -------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.output"));
     let mut output_rows: Vec<f32> = if settings.save_to_file {
-        let mut rows = vec![54.0, 54.0, 62.0, 80.0, 54.0];
+        let mut rows = vec![54.0, 54.0, 62.0, 54.0, 54.0];
         if settings.image_format == ImageFormat::Jpeg {
             rows.push(44.0);
         }
@@ -1492,7 +2524,8 @@ fn draw_settings(
     } else {
         vec![54.0, 54.0]
     };
-    output_rows.push(54.0);
+    output_rows.push(62.0); // recordings folder
+    output_rows.push(54.0); // auto-delete
     if settings.auto_delete {
         output_rows.push(54.0);
     }
@@ -1542,52 +2575,40 @@ fn draw_settings(
         let folder = settings.output_dir().to_string_lossy().to_string();
         setting_row(ui, row, &i18n::t("settings.save_dir"), Some(&folder), true);
         ui.button(
-            Hit::PickFolder,
-            "b.folder",
-            Rect::new(row.right - 76.0, row.top + 16.0, 76.0, 28.0),
-            &i18n::t("settings.browse"),
+            Hit::OpenFolder,
+            "b.screenshots_folder",
+            Rect::new(row.right - 64.0, row.top + 16.0, 64.0, 28.0),
+            &i18n::t("settings.open"),
             false,
         );
         ry += 62.0;
 
-        let row = Rect::new(col.left, ry, col.width(), 80.0);
-        setting_row(
-            ui,
-            row,
-            &i18n::t("settings.filename"),
-            None,
-            false,
+        let row = Rect::new(col.left, ry, col.width(), 54.0);
+        setting_row(ui, row, &i18n::t("settings.filename"), None, true);
+        let choice = Rect::new(row.right - 180.0, row.top, 180.0, 54.0);
+        select_rects[Select::Filename.index()] = Some(choice);
+        let model = select_options(Select::Filename, &settings);
+        ui.select_trigger(
+            Hit::SelectFilename,
+            "select.filename",
+            choice,
+            &model.labels[model.selected],
+            open_select == Some(Select::Filename),
         );
-        let chips = [
-            (Hit::PatternShort, "clipo_{date}_{time}"),
-            (Hit::PatternLong, "clipo_{date}"),
-            (Hit::PatternPlain, "{date}_{time}"),
-        ];
-        let mut x = col.left + 4.0;
-        for (hit, pattern) in chips {
-            let w = 14.0 + pattern.chars().count() as f32 * 5.9;
-            let chip = Rect::new(x, row.top + 48.0, w, 24.0);
-            ui.interact(hit, "chip.pattern", chip);
-            ui.chip(chip, pattern, settings.filename_pattern == pattern);
-            x += w + 6.0;
-        }
-        ry += 80.0;
+        ry += 54.0;
 
         // Format and quality are file concerns too.
         let row = Rect::new(col.left, ry, col.width(), 54.0);
         setting_row(ui, row, &i18n::t("settings.image_format"), None, true);
-        let seg = Rect::new(row.right - 130.0, row.top + 13.0, 130.0, 28.0);
-        let selected = match settings.image_format {
-            ImageFormat::Jpeg => 1,
-            _ => 0,
-        };
-        let png = i18n::t("settings.format.png");
-        let jpeg = i18n::t("settings.format.jpeg");
-        ui.segmented(
-            &[Hit::FormatPng, Hit::FormatJpeg],
-            seg,
-            &[png.as_str(), jpeg.as_str()],
-            selected,
+        let choice = Rect::new(row.right - 140.0, row.top, 140.0, 54.0);
+        select_rects[Select::Format.index()] = Some(choice);
+        let model = select_options(Select::Format, &settings);
+        ui.select_trigger(
+            Hit::SelectFormat,
+            "select.format",
+            choice,
+            &model.labels[model.selected],
+            open_select == Some(Select::Format),
         );
         ry += 54.0;
 
@@ -1596,26 +2617,46 @@ fn draw_settings(
             ui.text(
                 &i18n::t("settings.quality"),
                 Font::new(TEXT_FAMILY, 11.0),
-                row.at(16.0, 14.0, 110.0, 16.0),
+                row.at(2.0, 14.0, 110.0, 16.0),
                 ui.p.text_muted,
             );
             let quality = settings.jpeg_quality;
             ui.slider(
                 Hit::JpegQuality,
                 "h.quality",
-                Rect::new(row.left + 116.0, row.top + 8.0, row.width() - 172.0, 28.0),
+                Rect::new(row.left + 104.0, row.top + 8.0, row.width() - 160.0, 28.0),
                 quality,
             );
             let percent = format!("{quality}%");
             ui.text(
                 &percent,
                 Font::new(TEXT_FAMILY, 11.0),
-                row.at(row.width() - 46.0, 14.0, 42.0, 16.0),
+                row.at(row.width() - 44.0, 14.0, 42.0, 16.0),
                 ui.p.text_faint,
             );
+            ui.divider(row.left, row.top + row.height() - 1.0, row.width());
             ry += 44.0;
         }
     }
+
+    // Recordings always go to Videos\clipo; offer the folder here too.
+    let row = Rect::new(col.left, ry, col.width(), 62.0);
+    let recordings = settings.recordings_dir().to_string_lossy().to_string();
+    setting_row(
+        ui,
+        row,
+        &i18n::t("settings.recordings_dir"),
+        Some(&recordings),
+        true,
+    );
+    ui.button(
+        Hit::OpenRecordings,
+        "b.recordings_folder",
+        Rect::new(row.right - 64.0, row.top + 16.0, 64.0, 28.0),
+        &i18n::t("settings.open"),
+        false,
+    );
+    ry += 62.0;
 
     // Auto retention: old screenshots and recordings clipo saved get removed.
     let row = Rect::new(col.left, ry, col.width(), 54.0);
@@ -1682,23 +2723,24 @@ fn draw_settings(
         ui.text(
             &i18n::t("settings.sound_volume"),
             Font::new(TEXT_FAMILY, 11.0),
-            row.at(16.0, 14.0, 90.0, 16.0),
+            row.at(2.0, 14.0, 90.0, 16.0),
             ui.p.text_muted,
         );
         let value = settings.sound_volume;
         ui.slider(
             Hit::SoundVolume,
             "h.volume",
-            Rect::new(row.left + 96.0, row.top + 8.0, row.width() - 152.0, 28.0),
+            Rect::new(row.left + 90.0, row.top + 8.0, row.width() - 146.0, 28.0),
             value,
         );
         let percent = format!("{value}%");
         ui.text(
             &percent,
             Font::new(TEXT_FAMILY, 11.0),
-            row.at(row.width() - 46.0, 14.0, 42.0, 16.0),
+            row.at(row.width() - 44.0, 14.0, 42.0, 16.0),
             ui.p.text_faint,
         );
+        ui.divider(row.left, row.top + row.height() - 1.0, row.width());
         ry += 44.0;
     }
 
@@ -1753,12 +2795,13 @@ fn draw_settings(
         let row = Rect::new(col.left, ry, col.width(), 50.0);
         setting_row(ui, row, &i18n::t(label), None, true);
         let active = listening == Some(bind);
+        let shown = hotkeys::display(&value);
         let text = if active {
             i18n::t("settings.hotkeys.press")
-        } else if value.trim().is_empty() {
+        } else if shown.trim().is_empty() {
             i18n::t("settings.hotkeys.none")
         } else {
-            value
+            shown
         };
         let w = (18.0 + text.chars().count() as f32 * 7.2).max(66.0);
         let chip = Rect::new(row.right - w, row.top + 13.0, w, 26.0);
@@ -1767,11 +2810,12 @@ fn draw_settings(
         ry += 50.0;
     }
 
-    ui.button(
+    ui.button_icon(
         Hit::ResetHotkeys,
         "b.reset",
-        Rect::new(col.left + 8.0, ry + 6.0, 150.0, 30.0),
+        Rect::new(col.left + 2.0, ry + 8.0, 160.0, 30.0),
         &i18n::t("settings.hotkeys.reset"),
+        "rotate-ccw",
         false,
     );
     y = col.bottom + 18.0;
@@ -1785,13 +2829,13 @@ fn draw_settings(
             env!("CARGO_PKG_VERSION")
         ),
         Font::new(TEXT_FAMILY, 11.5),
-        Rect::new(content.left + 4.0, y, content.width(), 18.0),
+        Rect::new(content.left + 2.0, y, content.width(), 18.0),
         ui.p.text_muted,
     );
     ui.text(
         &i18n::t("settings.about.text"),
         Font::new(TEXT_FAMILY, 11.0).wrapped(),
-        Rect::new(content.left + 4.0, y + 22.0, content.width() - 8.0, 40.0),
+        Rect::new(content.left + 2.0, y + 22.0, content.width() - 4.0, 40.0),
         ui.p.text_faint,
     );
     y += 72.0;
@@ -1813,7 +2857,7 @@ fn draw_settings(
     ui.text(
         &when,
         Font::new(TEXT_FAMILY, 10.5),
-        Rect::new(content.left + 4.0, y, content.width() - 8.0, 16.0),
+        Rect::new(content.left + 2.0, y, content.width() - 4.0, 16.0),
         ui.p.text_faint,
     );
     y += 22.0;
@@ -1823,31 +2867,34 @@ fn draw_settings(
         i18n::t("settings.check_updates")
     };
     let check_w = (36.0 + check.chars().count() as f32 * 7.4).max(120.0);
-    ui.button(
+    ui.button_icon(
         Hit::CheckUpdates,
         "b.check_updates",
-        Rect::new(content.left + 4.0, y, check_w, 32.0),
+        Rect::new(content.left + 2.0, y, check_w, 32.0),
         &check,
+        "refresh-cw",
         false,
     );
     y += 42.0;
     let star = i18n::t("settings.star_github");
     let star_w = (36.0 + star.chars().count() as f32 * 7.4).max(120.0);
-    ui.button(
+    ui.button_icon(
         Hit::StarGithub,
         "b.star",
-        Rect::new(content.left + 4.0, y, star_w, 32.0),
+        Rect::new(content.left + 2.0, y, star_w, 32.0),
         &star,
+        "star",
         false,
     );
     y += 42.0;
     let reset = i18n::t("settings.reset_settings");
     let reset_w = (36.0 + reset.chars().count() as f32 * 7.4).max(120.0);
-    ui.button(
+    ui.button_icon(
         Hit::ResetSettings,
         "b.reset_settings",
-        Rect::new(content.left + 4.0, y, reset_w, 32.0),
+        Rect::new(content.left + 2.0, y, reset_w, 32.0),
         &reset,
+        "trash-2",
         false,
     );
     y += 50.0;
@@ -1857,29 +2904,23 @@ fn draw_settings(
 
     // `y` starts at content.top - scroll, so add scroll back to report the
     // unscrolled content height.
-    y + scroll - content.top
+    (y + scroll - content.top, select_rects)
 }
 
-/// A section heading, with the gap that keeps it visually attached to its card.
+/// A section heading, with the gap that keeps it attached to its rows.
 fn section(ui: &mut Ui<'_, Hit>, content: Rect, y: f32, label: &str) -> f32 {
     ui.section_label(
-        Rect::new(content.left + 4.0, y + 8.0, content.width(), 16.0),
+        Rect::new(content.left + 2.0, y + 4.0, content.width(), 16.0),
         label,
     );
-    y + 30.0
+    y + 25.0
 }
 
-/// Draw a card tall enough for `rows` and return the padded column inside it.
-fn card(ui: &mut Ui<'_, Hit>, content: Rect, y: f32, rows: &[f32]) -> Rect {
-    let height = rows.iter().sum::<f32>() + 8.0;
-    let outer = Rect::new(content.left, y, content.width(), height);
-    ui.card(outer, 16.0);
-    Rect::new(
-        outer.left + 12.0,
-        outer.top + 4.0,
-        outer.width() - 24.0,
-        outer.height() - 8.0,
-    )
+/// A cardless section body: the rows themselves carry the hairlines, so no
+/// box is drawn around them. Returns the column rectangle rows are drawn in.
+fn card(_ui: &mut Ui<'_, Hit>, content: Rect, y: f32, rows: &[f32]) -> Rect {
+    let height = rows.iter().sum::<f32>();
+    Rect::new(content.left, y, content.width(), height)
 }
 
 fn setting_row(ui: &mut Ui<'_, Hit>, row: Rect, label: &str, hint: Option<&str>, divider: bool) {
@@ -1896,16 +2937,20 @@ fn setting_row_reserved(
     divider: bool,
     hint_reserve: f32,
 ) {
-    let label_y = if hint.is_some() { 10.0 } else { 18.0 };
+    let label_y = if hint.is_some() {
+        (row.height() - 34.0) / 2.0
+    } else {
+        (row.height() - 18.0) / 2.0
+    };
     ui.text(
         label,
         Font::new(TEXT_FAMILY, 12.5),
-        row.at(4.0, label_y, (row.width() - 120.0).max(40.0), 18.0),
+        row.at(2.0, label_y, (row.width() - 140.0).max(40.0), 18.0),
         ui.p.text,
     );
     if let Some(hint) = hint {
         let max_w = (row.width() - hint_reserve).max(40.0);
-        let font = Font::new(TEXT_FAMILY, 10.5);
+        let font = Font::new(TEXT_FAMILY, 10.0);
         let (measured, _) = ui.r.measure(hint, &font, 10_000.0);
         let shown = if measured <= max_w {
             hint.to_string()
@@ -1931,13 +2976,12 @@ fn setting_row_reserved(
         ui.text(
             &shown,
             font,
-            row.at(4.0, 29.0, max_w, 16.0),
+            row.at(2.0, label_y + 18.0, max_w, 15.0),
             ui.p.text_faint,
         );
     }
-    if divider {
-        ui.divider(row.left + 4.0, row.top + row.height() - 1.0, row.width() - 8.0);
-    }
+    let _ = divider;
+    ui.divider(row.left, row.top + row.height() - 1.0, row.width());
 }
 
 fn format_duration(total_secs: u64) -> String {
@@ -1975,14 +3019,20 @@ fn hotkey_label(which: &str) -> String {
         if spec.trim().is_empty() {
             i18n::t("settings.hotkeys.none")
         } else {
-            spec.clone()
+            hotkeys::display(spec)
         }
     })
 }
 
 pub fn palette() -> theme::Palette {
-    let mode = state::with(|s| s.settings.theme);
-    match mode {
+    let (mode, accent, background) = state::with(|s| {
+        (
+            s.settings.theme,
+            s.settings.accent.clone(),
+            s.settings.background.clone(),
+        )
+    });
+    let mut palette = match mode {
         ThemeMode::Light => theme::LIGHT,
         ThemeMode::Dark => theme::DARK,
         ThemeMode::System => {
@@ -1992,7 +3042,14 @@ pub fn palette() -> theme::Palette {
                 theme::DARK
             }
         }
+    };
+    if let Some(hex) = theme::parse_hex(&accent) {
+        palette = palette.with_accent(hex);
     }
+    if let Some(hex) = theme::parse_hex(&background) {
+        palette = palette.with_background(hex);
+    }
+    palette
 }
 
 fn system_light() -> bool {
@@ -2259,10 +3316,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             WM_LBUTTONDOWN => {
                 let pos = client_point(lparam);
+                let committed = PANEL.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let Some(panel) = guard.as_mut() else { return false };
+                    if panel.hex_edit.is_some()
+                        && !matches!(panel.hit_at(pos.0, pos.1), Some(Hit::AccentHex))
+                    {
+                        commit_hex_edit(panel);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if committed {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
                 let grabbed = PANEL.with(|cell| {
                     let mut guard = cell.borrow_mut();
                     let Some(panel) = guard.as_mut() else { return false };
-                    if panel.confirm.is_some() {
+                    if panel.confirm.is_some()
+                        || panel.ctx_menu.is_some()
+                        || panel.open_select.is_some()
+                    {
                         return false;
                     }
                     panel.drag = None;
@@ -2295,7 +3370,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let pending = PANEL.with(|cell| {
                     let mut guard = cell.borrow_mut();
                     let panel = guard.as_mut()?;
-                    let hit = panel.hit_at(pos.0, pos.1)?;
+                    let Some(hit) = panel.hit_at(pos.0, pos.1) else {
+                        // A click outside an open select or context menu closes it.
+                        panel.open_select = None;
+                        panel.ctx_menu = None;
+                        return None;
+                    };
                     panel.activate(hit)
                 });
                 arm_animation(hwnd);
@@ -2305,27 +3385,94 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 LRESULT(0)
             }
-            WM_MOUSEWHEEL => {
-                let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0;
-                let mut redraw = false;
-                PANEL.with(|cell| {
-                    if let Some(panel) = cell.borrow_mut().as_mut() {
-                        if panel.page == Page::Settings {
-                            panel.scroll_target =
-                            (panel.scroll_target - delta * 54.0).clamp(0.0, panel.max_scroll);
-                            redraw = true;
-                        }
+            WM_RBUTTONUP => {
+                let pos = client_point(lparam);
+                let redraw = PANEL.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let Some(panel) = guard.as_mut() else { return false };
+                    if panel.confirm.is_some() {
+                        return false;
+                    }
+                    let index = match panel.hit_at(pos.0, pos.1) {
+                        Some(Hit::Recent(index)) | Some(Hit::RecentReveal(index)) => Some(index),
+                        _ => None,
+                    };
+                    if let Some(index) = index {
+                        panel.ctx_menu = Some(CtxMenu {
+                            index,
+                            x: pos.0,
+                            y: pos.1,
+                        });
+                        panel.open_select = None;
+                        true
+                    } else {
+                        let changed = panel.ctx_menu.is_some() || panel.open_select.is_some();
+                        panel.ctx_menu = None;
+                        panel.open_select = None;
+                        changed
                     }
                 });
                 if redraw {
-                    // The timer may already have stopped; without this the wheel
-                    // moves the target but nothing animates towards it.
+                    arm_animation(hwnd);
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let closed_menu = PANEL.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let Some(panel) = guard.as_mut() else { return false };
+                    if panel.open_select.take().is_some() || panel.ctx_menu.take().is_some() {
+                        return true;
+                    }
+                    if panel.page == Page::Settings {
+                        let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0;
+                        panel.scroll_target =
+                            (panel.scroll_target - delta * 54.0).clamp(0.0, panel.max_scroll);
+                        return true;
+                    }
+                    false
+                });
+                if closed_menu {
                     arm_animation(hwnd);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
             }
             WM_KEYDOWN => {
+                let hex_editing = PANEL.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .is_some_and(|p| p.hex_edit.is_some())
+                });
+                if hex_editing {
+                    if wparam.0 as u32 == 0x1B {
+                        PANEL.with(|cell| {
+                            if let Some(p) = cell.borrow_mut().as_mut() {
+                                p.hex_edit = None;
+                            }
+                        });
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    return LRESULT(0);
+                }
+                let popup_open = PANEL.with(|cell| {
+                    cell.borrow()
+                        .as_ref()
+                        .is_some_and(|p| p.open_select.is_some() || p.ctx_menu.is_some())
+                });
+                if popup_open {
+                    if wparam.0 as u32 == 0x1B {
+                        PANEL.with(|cell| {
+                            if let Some(p) = cell.borrow_mut().as_mut() {
+                                p.open_select = None;
+                                p.ctx_menu = None;
+                            }
+                        });
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    return LRESULT(0);
+                }
                 let confirm_open = PANEL.with(|cell| {
                     cell.borrow()
                         .as_ref()
@@ -2348,6 +3495,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                     KeyResult::Close => hide(),
                     KeyResult::Ignore => {}
+                }
+                LRESULT(0)
+            }
+            WM_CHAR => {
+                let ch = char::from_u32(wparam.0 as u32).unwrap_or('\0');
+                let (changed, apply) = PANEL.with(|cell| {
+                    let mut guard = cell.borrow_mut();
+                    let Some(panel) = guard.as_mut() else {
+                        return (false, None);
+                    };
+                    if panel.confirm.is_some()
+                        || panel.open_select.is_some()
+                        || panel.ctx_menu.is_some()
+                    {
+                        return (false, None);
+                    }
+                    handle_hex_char(panel, ch)
+                });
+                if let Some((field, rgb)) = apply {
+                    set_custom_color(field, rgb);
+                }
+                if changed {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
                 LRESULT(0)
             }

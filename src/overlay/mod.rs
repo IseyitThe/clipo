@@ -11,7 +11,9 @@ mod gdi;
 use std::cell::RefCell;
 
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, HDC, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -27,6 +29,8 @@ const CLASS: PCWSTR = w!("clipo.overlay");
 const TIMER_HOVER: usize = 1;
 
 const ACCENT: u32 = 0x00FF8B6E; // matches the panel accent, 0x00BBGGRR
+/// Neutral light-grey outline for the captured area (between white and grey).
+const AREA_BORDER: u32 = 0x00CCCCCC;
 const HINT_BG: u32 = 0x00_1A_1A_1F;
 const TEXT: u32 = 0x00F2F2F5;
 
@@ -1036,10 +1040,10 @@ fn paint(hwnd: HWND, ps_dc: HDC, dirty: RECT) {
             }
             // Edges.
             let border = 1;
-            gdi::fill(dc, RECT { left: lr.x, top: lr.y, right: lr.right(), bottom: lr.y + border }, ACCENT);
-            gdi::fill(dc, RECT { left: lr.x, top: lr.bottom() - border, right: lr.right(), bottom: lr.bottom() }, ACCENT);
-            gdi::fill(dc, RECT { left: lr.x, top: lr.y, right: lr.x + border, bottom: lr.bottom() }, ACCENT);
-            gdi::fill(dc, RECT { left: lr.right() - border, top: lr.y, right: lr.right(), bottom: lr.bottom() }, ACCENT);
+            gdi::fill(dc, RECT { left: lr.x, top: lr.y, right: lr.right(), bottom: lr.y + border }, AREA_BORDER);
+            gdi::fill(dc, RECT { left: lr.x, top: lr.bottom() - border, right: lr.right(), bottom: lr.bottom() }, AREA_BORDER);
+            gdi::fill(dc, RECT { left: lr.x, top: lr.y, right: lr.x + border, bottom: lr.bottom() }, AREA_BORDER);
+            gdi::fill(dc, RECT { left: lr.right() - border, top: lr.y, right: lr.right(), bottom: lr.bottom() }, AREA_BORDER);
 
             // Size pill above the selection, or inside when there is no room.
             let label = format!("{} × {}", selection.w, selection.h);
@@ -1251,14 +1255,16 @@ fn paint_editor(
     }
 
     // Edges, so the area stays readable against the dimmed desktop.
-    gdi::fill(dc, RECT { left: x, top: y, right: x + cw, bottom: y + 1 }, ACCENT);
-    gdi::fill(dc, RECT { left: x, top: y + ch - 1, right: x + cw, bottom: y + ch }, ACCENT);
-    gdi::fill(dc, RECT { left: x, top: y, right: x + 1, bottom: y + ch }, ACCENT);
-    gdi::fill(dc, RECT { left: x + cw - 1, top: y, right: x + cw, bottom: y + ch }, ACCENT);
+    let dash = ((6.0 * ed.scale).round() as i32).max(4);
+    let gap = ((4.0 * ed.scale).round() as i32).max(3);
+    draw_dashed_edge(dc, true, x, x + cw, y, dash, gap, AREA_BORDER);
+    draw_dashed_edge(dc, true, x, x + cw, y + ch - 1, dash, gap, AREA_BORDER);
+    draw_dashed_edge(dc, false, y, y + ch, x, dash, gap, AREA_BORDER);
+    draw_dashed_edge(dc, false, y, y + ch, x + cw - 1, dash, gap, AREA_BORDER);
 
-    // Resize handles: small dots on the four corners and the four edge
+    // Resize handles: smaller dots on the four corners and the four edge
     // midpoints, so the border reads as something you can grab.
-    let hs = ((4.5 * ed.scale).round() as i32).max(3);
+    let hs = ((3.0 * ed.scale).round() as i32).max(2);
     let mid_x = x + cw / 2;
     let mid_y = y + ch / 2;
     for (hx, hy) in [
@@ -1380,6 +1386,40 @@ fn paint_editor(
             let text = format!("{} ({})", name, index + 1);
             draw_tool_tip(session, win, dc, &shifted, index, &text);
         }
+    }
+}
+
+/// One pixel-wide dashed edge along a horizontal or vertical line.
+fn draw_dashed_edge(
+    dc: HDC,
+    horizontal: bool,
+    start: i32,
+    end: i32,
+    fixed: i32,
+    dash: i32,
+    gap: i32,
+    color: u32,
+) {
+    let mut pos = start;
+    while pos < end {
+        let stop = (pos + dash).min(end);
+        let rect = if horizontal {
+            RECT {
+                left: pos,
+                top: fixed,
+                right: stop,
+                bottom: fixed + 1,
+            }
+        } else {
+            RECT {
+                left: fixed,
+                top: pos,
+                right: fixed + 1,
+                bottom: stop,
+            }
+        };
+        gdi::fill(dc, rect, color);
+        pos += dash + gap;
     }
 }
 
@@ -1542,14 +1582,15 @@ fn draw_hints(session: &Session, win: &OverlayWin, dc: HDC, width: i32) {
         if let Some(icon) = item.icon {
             let text = icon.to_string();
             let (iw, ih) = session.hint_icon.measure(dc, &text);
+            let icon_top = mid - ih / 2;
             session.hint_icon.draw(
                 dc,
                 &text,
                 RECT {
                     left: x,
-                    top: mid - ih / 2,
+                    top: icon_top,
                     right: x + iw,
-                    bottom: mid + ih / 2,
+                    bottom: icon_top + ih,
                 },
                 TEXT,
                 false,
@@ -1559,11 +1600,12 @@ fn draw_hints(session: &Session, win: &OverlayWin, dc: HDC, width: i32) {
 
         if let Some(key) = &item.key {
             let (kw, _) = session.hint_key.measure(dc, key);
+            let chip_top = mid - chip_h / 2;
             let chip = RECT {
                 left: x,
-                top: mid - chip_h / 2,
+                top: chip_top,
                 right: x + kw + chip_pad * 2,
-                bottom: mid + chip_h / 2,
+                bottom: chip_top + chip_h,
             };
             win.back.fill_round_aa(chip, KEY_BG, 7.0 * s);
             session.hint_key.draw(dc, key, chip, TEXT, true);
@@ -1571,14 +1613,15 @@ fn draw_hints(session: &Session, win: &OverlayWin, dc: HDC, width: i32) {
         }
 
         let (lw, lh) = session.hint_font.measure(dc, &item.label);
+        let label_top = mid - lh / 2;
         session.hint_font.draw(
             dc,
             &item.label,
             RECT {
                 left: x,
-                top: mid - lh / 2,
+                top: label_top,
                 right: x + lw,
-                bottom: mid + lh / 2,
+                bottom: label_top + lh,
             },
             LABEL,
             false,
@@ -1627,11 +1670,21 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
             return TRUE;
         }
         let mut rect = RECT::default();
-        if GetWindowRect(hwnd, &mut rect).is_ok() {
-            let r = RectI::from_win32(rect);
-            if r.w > 2 && r.h > 2 {
-                list.push(r);
-            }
+        let visible = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of::<RECT>() as u32,
+        )
+        .is_ok()
+            && rect.right > rect.left
+            && rect.bottom > rect.top;
+        if !visible && GetWindowRect(hwnd, &mut rect).is_err() {
+            return TRUE;
+        }
+        let r = RectI::from_win32(rect);
+        if r.w > 2 && r.h > 2 {
+            list.push(r);
         }
         TRUE
     }

@@ -17,15 +17,9 @@ pub fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum MiniGlyph {
-    Record,
-    Screen,
-}
-
 pub struct Anims {
     /// Keyed by a type name and a slot, so several rows of the same kind (the
-    /// recent list) each keep their own hover value instead of sharing one.
+    /// recent tiles) each keep their own hover value instead of sharing one.
     items: HashMap<(u32, &'static str), (f32, f32)>,
 }
 
@@ -101,39 +95,43 @@ impl<H: Copy + Eq> Ui<'_, H> {
         (hovered, ease_out(current))
     }
 
-    /// A horizontal slider, 0..=100. The whole rect is grabbable, which is
-    /// why callers pass a row-height rect rather than the thin track.
+    /// A bar slider, 0..=100. The whole rect is grabbable, which is why
+    /// callers pass a row-height rect rather than the thin track. Just
+    /// slanted round bars, with no track or pill behind them.
     pub fn slider(&mut self, hit: H, key: &'static str, rect: Rect, value: u8) {
-        let (_, t) = self.interact(hit, key, rect);
-        let knob = 14.0;
-        let track_h = 5.0;
-        let left = rect.left + knob / 2.0;
-        let width = (rect.width() - knob).max(1.0);
-        let progress = (value as f32 / 100.0).clamp(0.0, 1.0);
-        let center = rect.top + rect.height() / 2.0;
+        let _ = self.interact(hit, key, rect);
 
-        let track = Rect::new(left, center - track_h / 2.0, width, track_h);
-        self.r.fill_round(track, track_h / 2.0, self.p.surface_active);
+        let count = (((rect.width() - 16.0) / 11.0).floor() as usize).clamp(8, 18);
+        let pad = 9.0;
+        let inner = (rect.width() - pad * 2.0).max(1.0);
+        let pitch = inner / count as f32;
+        let bar_h = (rect.height() - 10.0).max(8.0);
+        let half_h = bar_h / 2.0;
+        let center_y = rect.top + rect.height() / 2.0;
+        let skew = (bar_h * 0.14).min(2.6);
+        let inactive = self.p.text_faint.alpha(0.55);
+        let active = self.p.text;
+        let progress = (value as f32 / 100.0).clamp(0.0, 1.0) * count as f32;
+        let active_count = progress.floor() as usize;
+        let partial = progress - active_count as f32;
 
-        let filled = Rect::new(
-            track.left,
-            track.top,
-            (width * progress).max(track_h),
-            track_h,
-        );
-        self.r.fill_round(
-            filled,
-            track_h / 2.0,
-            self.p.text_faint.mix(self.p.text_muted, t),
-        );
-
-        let knob_rect = Rect::new(
-            left + width * progress - knob / 2.0,
-            center - knob / 2.0,
-            knob,
-            knob,
-        );
-        self.r.fill_round(knob_rect, knob / 2.0, self.p.text);
+        for i in 0..count {
+            let amount = if i < active_count {
+                1.0
+            } else if i == active_count {
+                partial
+            } else {
+                0.0
+            };
+            let color = inactive.mix(active, amount);
+            let x = rect.left + pad + (i as f32 + 0.5) * pitch;
+            self.r.stroke_line_round(
+                (x - skew, center_y + half_h - 1.0),
+                (x + skew, center_y - half_h + 1.0),
+                3.2,
+                color,
+            );
+        }
     }
 
     pub fn text(&mut self, text: &str, font: Font, rect: Rect, color: Rgba) {
@@ -156,126 +154,51 @@ impl<H: Copy + Eq> Ui<'_, H> {
             .stroke_round(rect.inset(0.5), (radius - 0.5).max(0.0), 1.0, self.p.border);
     }
 
-    pub fn card_hover(&mut self, rect: Rect, radius: f32, t: f32) {
-        let fill = self.p.surface.mix(self.p.surface_hover, t);
-        let border = self.p.border.mix(self.p.border_strong, t);
-        self.r.fill_round(rect, radius, fill);
-        self.r
-            .stroke_round(rect.inset(0.5), (radius - 0.5).max(0.0), 1.0, border);
-    }
-
     // -- controls -----------------------------------------------------------
 
-    /// Big clickable action card: icon tile, title, subtitle, optional key chip.
-    pub fn action_card(
+    /// A compact select value: current label plus a chevron, right aligned.
+    pub fn select_trigger(
         &mut self,
         hit: H,
         key: &'static str,
         rect: Rect,
-        title: &str,
-        subtitle: &str,
-        chip: Option<&str>,
-        accent: bool,
+        label: &str,
+        open: bool,
     ) {
-        let (_, t) = self.interact(hit, key, rect);
-        let radius = 18.0;
-
-        if accent {
-            let base = self.p.surface.mix(self.p.surface_hover, 0.5 + t * 0.5);
-            self.r.fill_round(rect, radius, base);
-            self.r
-                .stroke_round(rect.inset(0.5), (radius - 0.5).max(0.0), 1.0, self.p.border_strong);
+        let (hovered, t) = self.interact(hit, key, rect);
+        let font = Font::new(TEXT_FAMILY, 12.0);
+        let (w, _) = self.r.measure(label, &font, 1_000.0);
+        let chev = 14.0;
+        let gap = 5.0;
+        let total = w + gap + chev;
+        let x = rect.right - total;
+        let color = if open {
+            self.p.text
+        } else if hovered {
+            self.p.text_muted.mix(self.p.text, 0.35 + t * 0.65)
         } else {
-            self.card_hover(rect, radius, t);
-        }
-
-        let tile = rect.at(18.0, (rect.height() - 46.0) / 2.0, 46.0, 46.0);
-        let tile_bg = if accent {
-            self.p.accent
-        } else {
-            self.p.surface_active
+            self.p.text_muted.mix(self.p.text, 0.55)
         };
-        self.r.fill_round(tile, 15.0, tile_bg);
-        let glyph = if accent { self.p.on_accent } else { self.p.text };
-        draw_crop_glyph(self.r, tile.inset(14.0), glyph);
-
-        let text_x = 78.0;
-        let chip_w = chip.map(|c| 14.0 + c.chars().count() as f32 * 7.2).unwrap_or(0.0);
-        let title_w = (rect.width() - text_x - 18.0 - chip_w).max(60.0);
-        let has_subtitle = !subtitle.is_empty();
-        let title_y = if has_subtitle {
-            20.0
-        } else {
-            (rect.height() - 20.0) / 2.0
-        };
-
         self.r.text(
-            title,
-            Font::new(TEXT_FAMILY, 14.0).bold(),
-            rect.at(text_x, title_y, title_w, 20.0),
-            self.p.text,
+            label,
+            font,
+            Rect::new(x, rect.top + (rect.height() - 18.0) / 2.0, w + 2.0, 18.0),
+            color,
         );
-        if has_subtitle {
-            self.r.text(
-                subtitle,
-                Font::new(TEXT_FAMILY, 11.5),
-                rect.at(text_x, 42.0, title_w, 18.0),
-                self.p.text_muted,
-            );
-        }
-
-        if let Some(chip) = chip {
-            let c = Rect::new(rect.right - 18.0 - chip_w, rect.top + 20.0, chip_w, 24.0);
-            self.r.fill_round(c, 8.0, self.p.surface_active);
-            self.text_centered(chip, Font::new(TEXT_FAMILY, 10.5), c, self.p.text_muted);
-        }
-    }
-
-    /// Small square-ish card: icon tile on top, label under it.
-    pub fn mini_card(
-        &mut self,
-        hit: H,
-        key: &'static str,
-        rect: Rect,
-        title: &str,
-        glyph: MiniGlyph,
-        chip: Option<&str>,
-    ) {
-        let (_, t) = self.interact(hit, key, rect);
-        self.card_hover(rect, 18.0, t);
-
-        let tile = rect.at(14.0, 14.0, 34.0, 34.0);
-        self.r.fill_round(tile, 11.0, self.p.surface_active);
-        match glyph {
-            MiniGlyph::Record => {
-                self.r.fill_round(tile.at(11.0, 11.0, 12.0, 12.0), 6.0, self.p.text);
-            }
-            MiniGlyph::Screen => {
-                let inner = tile.at(8.0, 10.0, 18.0, 13.0);
-                self.r.stroke_round(inner, 3.0, 1.4, self.p.text);
-                self.r.fill(
-                    Rect::new(inner.left + 5.0, inner.bottom + 1.5, 8.0, 1.6),
-                    self.p.text,
-                );
-            }
-        }
-
-        if let Some(chip) = chip {
-            let w = 12.0 + chip.chars().count() as f32 * 6.6;
-            let c = Rect::new(rect.right - 12.0 - w, rect.top + 12.0, w, 20.0);
-            self.r.fill_round(c, 7.0, self.p.surface);
-            self.text_centered(chip, Font::new(TEXT_FAMILY, 10.0), c, self.p.text_faint);
-        }
-
-        self.r.text(
-            title,
-            Font::new(TEXT_FAMILY, 12.5).bold(),
-            rect.at(14.0, rect.height() - 30.0, rect.width() - 28.0, 18.0),
-            self.p.text,
+        self.r.icon(
+            "chevron-down",
+            Rect::new(
+                x + w + gap,
+                rect.top + (rect.height() - 14.0) / 2.0,
+                chev,
+                14.0,
+            ),
+            13.0,
+            if open { self.p.accent } else { color },
         );
     }
 
-    /// Pill button. `primary` is the white-on-black button.
+    /// Simple rounded button. `primary` uses the coral action fill.
     pub fn button(
         &mut self,
         hit: H,
@@ -284,25 +207,81 @@ impl<H: Copy + Eq> Ui<'_, H> {
         label: &str,
         primary: bool,
     ) {
-        let (_, t) = self.interact(hit, key, rect);
-        let radius = rect.height() / 2.0;
-        let (bg, fg) = if primary {
-            (
-                self.p.accent.mix(self.p.accent_hover, t * 0.7),
-                self.p.on_accent,
-            )
-        } else {
-            (self.p.surface.mix(self.p.surface_hover, t), self.p.text)
-        };
-        self.r.fill_round(rect, radius, bg);
-        if !primary {
-            self.r
-                .stroke_round(rect.inset(0.5), (radius - 0.5).max(0.0), 1.0, self.p.border);
-        }
-        self.text_centered(label, Font::new(TEXT_FAMILY, 12.5).bold(), rect, fg);
+        self.button_with_icon(hit, key, rect, label, None, primary);
     }
 
-    /// iOS-style toggle. `hover_key` and `value_key` must be distinct statics.
+    /// Button with a leading Lucide icon, for action buttons in Settings.
+    pub fn button_icon(
+        &mut self,
+        hit: H,
+        key: &'static str,
+        rect: Rect,
+        label: &str,
+        icon: &str,
+        primary: bool,
+    ) {
+        self.button_with_icon(hit, key, rect, label, Some(icon), primary);
+    }
+
+    fn button_with_icon(
+        &mut self,
+        hit: H,
+        key: &'static str,
+        rect: Rect,
+        label: &str,
+        icon: Option<&str>,
+        primary: bool,
+    ) {
+        let (_, t) = self.interact(hit, key, rect);
+        let radius = 10.0_f32.min(rect.height() / 2.0);
+        let fg = if primary {
+            let bg = self.p.accent.mix(self.p.accent_hover, t);
+            self.r.fill_round(rect, radius, bg);
+            self.p.on_accent
+        } else {
+            let bg = self.p.bg.mix(self.p.surface_hover, t);
+            self.r.fill_round(rect, radius, bg);
+            self.r.stroke_round(
+                rect.inset(0.5),
+                (radius - 0.5).max(0.0),
+                1.0,
+                self.p.border.mix(self.p.border_strong, t),
+            );
+            self.p.text
+        };
+        let font = Font::new(TEXT_FAMILY, 12.0).bold();
+        if let Some(icon) = icon {
+            let (tw, _) = self.r.measure(label, &font, 1_000.0);
+            let icon_size = 16.0;
+            let gap = 6.0;
+            let total = icon_size + gap + tw;
+            let x = rect.left + (rect.width() - total) / 2.0;
+            // Text caps sit about 2 DIP above the rect's geometric middle;
+            // lift the icon by the same amount so the row reads as aligned.
+            let icon_top = rect.top + (rect.height() - icon_size) / 2.0 - 2.0;
+            self.r.icon(
+                icon,
+                Rect::new(x, icon_top, icon_size, icon_size),
+                icon_size,
+                fg,
+            );
+            self.r.text(
+                label,
+                font,
+                Rect::new(
+                    x + icon_size + gap,
+                    rect.top + (rect.height() - 18.0) / 2.0,
+                    tw + 2.0,
+                    18.0,
+                ),
+                fg,
+            );
+        } else {
+            self.text_centered(label, font, rect, fg);
+        }
+    }
+
+    /// Pill toggle. `hover_key` and `value_key` must be distinct statics.
     pub fn toggle(
         &mut self,
         hit: H,
@@ -312,67 +291,49 @@ impl<H: Copy + Eq> Ui<'_, H> {
         on: bool,
     ) {
         let (_, t) = self.interact(hit, hover_key, rect);
-        let track = Rect::new(rect.left, rect.top + (rect.height() - 26.0) / 2.0, 46.0, 26.0);
+        let track = Rect::new(
+            rect.right - 38.0,
+            rect.top + (rect.height() - 22.0) / 2.0,
+            38.0,
+            22.0,
+        );
 
         let track_color = if on {
-            self.p.accent
+            self.p.accent.mix(self.p.accent_hover, t * 0.7)
         } else {
             self.p.surface_active.mix(self.p.surface_hover, t * 0.6)
         };
-        self.r.fill_round(track, 13.0, track_color);
+        self.r.fill_round(track, 11.0, track_color);
         if !on {
             self.r
-                .stroke_round(track.inset(0.5), 12.5, 1.0, self.p.border);
+                .stroke_round(track.inset(0.5), 10.5, 1.0, self.p.border);
         }
 
         let progress = self.anims.goal(value_key, if on { 1.0 } else { 0.0 });
-        let knob_x = track.left + 4.0 + (track.width() - 26.0) * ease_out(progress);
-        let knob = Rect::new(knob_x, track.top + 3.0, 20.0, 20.0);
+        let knob_x = track.left + 3.0 + 16.0 * ease_out(progress);
+        let knob = Rect::new(knob_x, track.top + 3.0, 16.0, 16.0);
         let knob_color = if on { self.p.on_accent } else { self.p.text_muted };
-        self.r.fill_round(knob, 10.0, knob_color);
-    }
-
-    /// Segmented control. One hit id per segment.
-    pub fn segmented(&mut self, hits: &[H], rect: Rect, labels: &[&str], selected: usize) {
-        self.r.fill_round(rect, rect.height() / 2.0, self.p.surface);
-        self.r.stroke_round(
-            rect.inset(0.5),
-            (rect.height() / 2.0 - 0.5).max(0.0),
-            1.0,
-            self.p.border,
-        );
-
-        let seg_w = rect.width() / labels.len() as f32;
-        for (i, label) in labels.iter().enumerate() {
-            let seg = Rect::new(rect.left + seg_w * i as f32, rect.top, seg_w, rect.height());
-            let hovered = self.hovered(seg);
-            if let Some(hit) = hits.get(i) {
-                self.hits.push((*hit, seg));
-            }
-            if i == selected {
-                let inner = seg.inset(3.0);
-                self.r
-                    .fill_round(inner, inner.height() / 2.0, self.p.surface_active);
-            }
-            let color = if i == selected {
-                self.p.text
-            } else if hovered {
-                self.p.text_muted
-            } else {
-                self.p.text_faint
-            };
-            self.text_centered(label, Font::new(TEXT_FAMILY, 11.5), seg, color);
-        }
+        self.r.fill_round(knob, 8.0, knob_color);
     }
 
     pub fn chip(&mut self, rect: Rect, text: &str, active: bool) {
-        let (bg, fg) = if active {
-            (self.p.text, self.p.on_accent)
+        if active {
+            self.r.fill_round(rect, 7.0, self.p.primary);
+            self.text_centered(
+                text,
+                Font::new(TEXT_FAMILY, 10.5).bold(),
+                rect,
+                self.p.on_primary,
+            );
         } else {
-            (self.p.surface_active, self.p.text_muted)
-        };
-        self.r.fill_round(rect, 7.0, bg);
-        self.text_centered(text, Font::new(TEXT_FAMILY, 10.5), rect, fg);
+            self.r.stroke_round(rect.inset(0.5), 6.5, 1.0, self.p.border);
+            self.text_centered(
+                text,
+                Font::new(TEXT_FAMILY, 10.5),
+                rect,
+                self.p.text_muted,
+            );
+        }
     }
 
     pub fn section_label(&mut self, rect: Rect, text: &str) {
@@ -380,7 +341,7 @@ impl<H: Copy + Eq> Ui<'_, H> {
             text,
             Font::new(TEXT_FAMILY, 10.5).bold(),
             rect,
-            self.p.text_faint,
+            self.p.text_muted,
         );
     }
 
@@ -393,25 +354,11 @@ impl<H: Copy + Eq> Ui<'_, H> {
         if t > 0.01 {
             self.r.fill_round(
                 rect,
-                rect.height() / 2.0,
-                self.p.surface_hover.mix(self.p.surface_active, t),
+                9.0,
+                self.p.surface_hover.alpha(t * 0.8),
             );
         }
         let color = self.p.text_muted.mix(self.p.text, t);
         self.r.icon(icon, rect, 16.0, color);
     }
-}
-
-fn draw_crop_glyph(r: &mut Renderer, box_: Rect, color: Rgba) {
-    let t = 1.8;
-    let arm = 6.5;
-    r.fill(Rect::new(box_.left, box_.top, arm, t), color);
-    r.fill(Rect::new(box_.left, box_.top, t, arm), color);
-    r.fill(Rect::new(box_.right - arm, box_.top, arm, t), color);
-    r.fill(Rect::new(box_.right - t, box_.top, t, arm), color);
-    r.fill(Rect::new(box_.left, box_.bottom - t, arm, t), color);
-    r.fill(Rect::new(box_.left, box_.bottom - arm, t, arm), color);
-    r.fill(Rect::new(box_.right - arm, box_.bottom - t, arm, t), color);
-    r.fill(Rect::new(box_.right - t, box_.bottom - arm, t, arm), color);
-    r.fill_round(box_.at(6.5, 6.5, 5.0, 5.0), 2.5, color);
 }

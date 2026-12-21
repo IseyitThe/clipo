@@ -99,9 +99,6 @@ const LABEL: Rgba = Rgba::rgb(0xD1C9C9);
 const TEXT: Rgba = Rgba::rgb(0xF2F2F5);
 const DIM: Rgba = Rgba::rgb(0x8A8588);
 const KEY_BG: Rgba = Rgba::rgb(0x312A2A);
-const KEY_ACTIVE: Rgba = Rgba::rgb(0x34344A);
-const ACCENT: Rgba = Rgba::rgb(0x6E8BFF);
-const ACCENT_HOVER: Rgba = Rgba::rgb(0x829BFF);
 const SWITCH_OFF: Rgba = Rgba::rgb(0x3A3A42);
 const KNOB_OFF: Rgba = Rgba::rgb(0xB0AAAA);
 const REC_DOT: Rgba = Rgba::rgb(0xFF5A5A);
@@ -1714,9 +1711,16 @@ fn draw_key_chip(renderer: &mut Renderer, rect: Rect, text: &str) {
     );
 }
 
+/// The panel's accent, shared so the recording bar follows the chosen color.
+fn accent_colors() -> (Rgba, Rgba, Rgba) {
+    let palette = panel::palette();
+    (palette.accent, palette.accent_hover, palette.on_accent)
+}
+
 fn draw_switch(renderer: &mut Renderer, rect: Rect, t: f32) {
     let t = t.clamp(0.0, 1.0);
-    renderer.fill_round(rect, rect.height() / 2.0, SWITCH_OFF.mix(ACCENT, t));
+    let (accent, _, _) = accent_colors();
+    renderer.fill_round(rect, rect.height() / 2.0, SWITCH_OFF.mix(accent, t));
     let knob = rect.height() - 4.0;
     let travel = (rect.width() - knob - 4.0).max(0.0);
     let knob_x = rect.left + 2.0 + travel * t;
@@ -1776,8 +1780,9 @@ fn draw_selector(
     hover_t: f32,
 ) {
     let hover = if hovered { hover_t.clamp(0.0, 1.0) } else { 0.0 };
+    let (accent, _, _) = accent_colors();
     let bg = if open {
-        KEY_ACTIVE
+        KEY_BG.mix(accent, 0.14)
     } else {
         KEY_BG.mix(Rgba::rgb(0x3B3338), hover)
     };
@@ -1879,6 +1884,7 @@ fn draw_ready(
 ) -> Vec<(ReadyHit, Rect)> {
     let mut hits = Vec::new();
     let mid = BAR_H / 2.0;
+    let (accent, accent_hover, on_accent) = accent_colors();
     let scale = ready.monitor.scale();
     renderer.begin();
     renderer.clear(Rgba::transparent());
@@ -2037,12 +2043,12 @@ fn draw_ready(
     } else {
         0.0
     };
-    renderer.fill_round(start_rect, 16.0, ACCENT.mix(ACCENT_HOVER, start_hover));
+    renderer.fill_round(start_rect, 16.0, accent.mix(accent_hover, start_hover));
     renderer.icon(
         "play",
         Rect::new(start_rect.left + 12.0, mid - 6.5, 13.0, 13.0),
         13.0,
-        TEXT,
+        on_accent,
     );
     draw_label(
         renderer,
@@ -2050,7 +2056,7 @@ fn draw_ready(
         &bold_font(),
         start_rect.left + 12.0 + 13.0 + 5.0,
         mid,
-        TEXT,
+        on_accent,
     );
     hits.push((ReadyHit::Start, start_rect));
     x = start_rect.right + GAP_CHIP;
@@ -2161,7 +2167,7 @@ fn draw_ready(
                         14.0,
                     ),
                     14.0,
-                    tint(ACCENT),
+                    tint(accent),
                 );
             }
             hits.push((ReadyHit::PopupRow(index), row));
@@ -2206,17 +2212,18 @@ fn draw_recording(
     } else {
         0.0
     };
+    let (accent, accent_hover, on_accent) = accent_colors();
     let stop_color = if stop_pressed {
-        ACCENT
+        accent
     } else {
-        ACCENT.mix(ACCENT_HOVER, stop_hover_amt)
+        accent.mix(accent_hover, stop_hover_amt)
     };
     renderer.fill_round(STOP_RECT_DIPS, 15.0, stop_color);
     renderer.icon(
         "square",
         Rect::new(STOP_RECT_DIPS.left + 12.0, mid - 5.5, 11.0, 11.0),
         11.0,
-        TEXT,
+        on_accent,
     );
     draw_label(
         renderer,
@@ -2224,7 +2231,7 @@ fn draw_recording(
         &bold_font(),
         STOP_RECT_DIPS.left + 29.0,
         mid,
-        TEXT,
+        on_accent,
     );
     draw_key_chip(renderer, Rect::new(190.0, 11.0, 30.0, CHIP_H), "F9");
     renderer.end();

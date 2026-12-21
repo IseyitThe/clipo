@@ -42,9 +42,8 @@ pub enum BlurStyle {
     #[default]
     Pixelate,
     /// Smooth blur that smears the content.
+    #[serde(alias = "frosted")]
     Gaussian,
-    /// Smooth blur with a light tint over it.
-    Frosted,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -73,6 +72,10 @@ pub struct Settings {
     pub version: u32,
     pub language: String,
     pub theme: ThemeMode,
+    /// Custom accent color as `#RRGGBB`; empty keeps the theme's own accent.
+    pub accent: String,
+    /// Custom background top color as `#RRGGBB`; empty keeps the theme's own.
+    pub background: String,
     /// The welcome guide was seen once; only shown automatically on first run.
     pub welcome_seen: bool,
     /// The quick editor controls hint was shown until the first shape.
@@ -85,7 +88,7 @@ pub struct Settings {
     pub image_format: ImageFormat,
     pub jpeg_quality: u8,
     pub include_cursor: bool,
-    /// How the Blur tool hides an area: mosaic, smooth blur or frosted glass.
+    /// How the Blur tool hides an area: mosaic or smooth Gaussian blur.
     pub blur_style: BlurStyle,
     /// Strength of the Gaussian blur, 1..=100 (50 keeps the original look).
     pub gaussian_density: u8,
@@ -94,6 +97,8 @@ pub struct Settings {
     pub auto_delete: bool,
     pub retention_days: u32,
 
+    /// Turn off the Print Screen key launching Windows Snipping Tool.
+    pub disable_snipping_tool: bool,
     pub play_sound: bool,
     /// Shutter click loudness, 0..=100.
     pub sound_volume: u8,
@@ -124,6 +129,8 @@ impl Default for Settings {
             version: CONFIG_VERSION,
             language: "system".into(),
             theme: ThemeMode::System,
+            accent: String::new(),
+            background: String::new(),
             welcome_seen: false,
             editor_hint_seen: false,
 
@@ -133,18 +140,19 @@ impl Default for Settings {
             filename_pattern: "clipo_{date}_{time}".into(),
             image_format: ImageFormat::Png,
             jpeg_quality: 92,
-            include_cursor: true,
-            blur_style: BlurStyle::Pixelate,
+            include_cursor: false,
+            blur_style: BlurStyle::Gaussian,
             gaussian_density: 50,
-            auto_delete: false,
-            retention_days: 30,
+            auto_delete: true,
+            retention_days: 7,
 
+            disable_snipping_tool: false,
             play_sound: true,
             sound_volume: 25,
             show_toast: true,
-            start_with_windows: false,
+            start_with_windows: true,
             close_panel_on_focus_loss: true,
-            history_limit: 200,
+            history_limit: 100,
 
             record_mic: false,
             record_system_audio: true,
@@ -349,5 +357,39 @@ pub fn load_history(limit: usize) -> VecDeque<HistoryEntry> {
 pub fn save_history(history: &VecDeque<HistoryEntry>) {
     if let Ok(text) = serde_json::to_vec(history) {
         let _ = write_atomic(&history_file(), &text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_defaults_match_the_requested_setup() {
+        let s = Settings::default();
+        assert!(s.start_with_windows);
+        assert_eq!(s.history_limit, 100);
+        assert!(!s.include_cursor);
+        assert_eq!(s.blur_style, BlurStyle::Gaussian);
+        assert!(s.auto_delete);
+        assert_eq!(s.retention_days, 7);
+        assert!(s.accent.is_empty());
+        assert!(s.background.is_empty());
+        assert!(!s.disable_snipping_tool);
+    }
+
+    #[test]
+    fn legacy_frosted_blur_loads_as_gaussian() {
+        let s: Settings =
+            serde_json::from_str(r#"{"blur_style":"frosted"}"#).unwrap();
+        assert_eq!(s.blur_style, BlurStyle::Gaussian);
+    }
+
+    #[test]
+    fn accent_hex_parses_and_formats() {
+        assert_eq!(crate::theme::parse_hex("#12AB34"), Some(0x12AB34));
+        assert_eq!(crate::theme::parse_hex("5b8def"), Some(0x5B8DEF));
+        assert_eq!(crate::theme::parse_hex("#12AB3"), None);
+        assert_eq!(crate::theme::hex_string(0x12AB34), "#12AB34");
     }
 }

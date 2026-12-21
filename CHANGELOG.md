@@ -5,6 +5,81 @@ All notable changes to clipo are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org).
 
+## [0.4.0] - 2026-12-21
+
+### Added
+
+- **Recent capture context menu.** Right-click a recent capture for Open,
+  Copy and Delete. Copy puts the image and its saved file on the clipboard
+  (recordings copy as a file); Delete removes the file and the history entry.
+- **Bar slider.** Sliders draw only slanted round bars, with no track, pill
+  or border behind them, using the current text colour for filled bars and a
+  muted tone for the rest.
+- **Folder shortcuts.** The Home Recent header links straight to the
+  screenshots and recordings folders, each with a folder icon. Settings shows
+  both folders with an Open button, and the screenshots folder row no longer
+  has a folder picker.
+- **Accent color.** Settings → General has an Accent color row with eight
+  preset swatches and an inline hex field (`#RRGGBB`). The chosen color drives
+  switches, selected controls, primary buttons, other accent highlights, and
+  the F9 pre-record/recording bar (Start/Stop buttons, switches and selection
+  marks).
+- **Background color.** Settings → General also has a Background color row
+  with eight presets and a hex field. The chosen top color fades to black
+  toward the bottom, keeping the panel's gradient look.
+- **Disable Windows Snipping Tool.** Settings → Capture has a toggle that
+  installs a low-level keyboard hook swallowing Print Screen while enabled,
+  so Windows does nothing when the key is pressed. Switching it takes effect
+  immediately with no registry change and no Explorer or taskbar restart.
+  Turning it off removes the hook and restores native Windows behaviour.
+  While recording a key binding, Print Screen is passed to the panel so it
+  can be assigned; pressing it afterward runs that binding instead of doing
+  nothing.
+- **Select menu polish.** Language options now show UK and Turkish flags, and
+  clicking outside an open select menu closes it.
+- **New record icon.** The panel's Record screen row uses Lucide's
+  `tv-minimal-play` icon.
+- **Settings button icons.** Reset to defaults, Check for updates, Star on
+  GitHub and Reset settings now have leading 16 DIP Lucide icons, lifted to
+  center with the text caps.
+
+### Changed
+
+- **New defaults.** Fresh settings start with Windows on, a history limit of
+  100, mouse cursor capture off, Gaussian blur and auto-delete on at 7 days.
+  Reset settings restores these defaults too.
+- **Frosted blur removed.** Blur styles are now Pixelate and Gaussian only;
+  an old saved "frosted" value loads as Gaussian. The density control is now
+  labeled "Blur strength" instead of "Gaussian density".
+- **Key names.** Key bindings enumerate standard keys by name (for example
+  ``Ctrl+` ``, numpad keys, media and browser keys), while keys outside the
+  list stay as raw hex like `Ctrl+0xE8` instead of being ignored. An old saved
+  ``Ctrl+0xC0`` displays as ``Ctrl+` ``.
+- **Darkroom panel redesign.** Home and Settings now use a warm graphite (dark)
+  and warm paper (light) palette, coral accents, hairline-separated action rows
+  (Take screenshot, Record screen and Full screen share one compact row style),
+  compact dropdown select menus for language, theme, blur style, image
+  format and file name, and a 2-column recent-captures contact sheet showing
+  up to six entries. The Home recent header has folder links, and an empty
+  history is now a small inline hint instead of a large card.
+
+### Fixed
+
+- **Hint bar descenders.** The area-selector hint bar now reserves the full
+  measured line height (and GDI text keeps extra vertical room), so letters
+  like g and y no longer lose their bottom edge.
+- **Page slide animation.** GDI icons now follow the page slide transform,
+  so they move with their text and cards when switching between Home and
+  Settings.
+- **Quick editor border.** The captured-area outline is now dashed in a
+  light-grey tone, and its corner and edge-midpoint resize handles are smaller
+  white circles with a dark rim.
+- **Window auto-select bounds.** Clicking a window now uses its DWM visible
+  frame bounds instead of `GetWindowRect`, so the selected area hugs the
+  window without invisible-border gaps.
+- **Confirmation overlay.** Page icons no longer draw above the dimmed page
+  and confirmation card while a destructive confirmation is open.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added

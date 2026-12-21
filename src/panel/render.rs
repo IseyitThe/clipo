@@ -13,7 +13,8 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CreateCompatibleDC, CreateDIBSection, CreateFontIndirectW,
     DIB_RGB_COLORS, DEFAULT_CHARSET, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DrawTextW, GetDC,
-    HFONT, LOGFONTW, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    HFONT, IntersectClipRect, LOGFONTW, ReleaseDC, RestoreDC, SaveDC, SelectObject, SetBkMode,
+    SetTextColor, TRANSPARENT,
 };
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Media::MediaFoundation::{
@@ -189,10 +190,16 @@ pub struct Renderer {
     dib: Option<windows::Win32::Graphics::Gdi::HBITMAP>,
     bits: *mut u8,
     dpi: f32,
-    icons: Vec<(String, Rect, f32, Rgba)>,
+    icons: Vec<(String, Rect, f32, Rgba, Option<Rect>)>,
+    /// Current clip for queued GDI icons (Direct2D clips do not affect them).
+    clip: Option<Rect>,
+    /// Horizontal slide in DIPs; queued GDI icons add it to their rect because
+    /// the Direct2D transform does not move them.
+    translate: f32,
     icon_fonts: Vec<(i32, HFONT)>,
     alpha: u8,
     brushes: Vec<(Rgba, ID2D1SolidColorBrush)>,
+    round_stroke: Option<ID2D1StrokeStyle>,
     formats: Vec<(Font, IDWriteTextFormat)>,
     /// Text layouts and measurements reused across frames. Scrolling repaints
     /// the same strings many times, and building a DirectWrite layout for
@@ -363,6 +370,23 @@ impl Renderer {
             return Err(windows::core::Error::from_thread());
         }
 
+        let round_stroke = unsafe {
+            factory
+                .CreateStrokeStyle(
+                    &D2D1_STROKE_STYLE_PROPERTIES {
+                        startCap: D2D1_CAP_STYLE_ROUND,
+                        endCap: D2D1_CAP_STYLE_ROUND,
+                        dashCap: D2D1_CAP_STYLE_ROUND,
+                        lineJoin: D2D1_LINE_JOIN_ROUND,
+                        miterLimit: 10.0,
+                        dashStyle: D2D1_DASH_STYLE_SOLID,
+                        dashOffset: 0.0,
+                    },
+                    None,
+                )
+                .ok()
+        };
+
         let mut renderer = Self {
             dwrite,
             collection,
@@ -373,9 +397,12 @@ impl Renderer {
             bits: std::ptr::null_mut(),
             dpi: 96.0,
             icons: Vec::new(),
+            clip: None,
+            translate: 0.0,
             icon_fonts: Vec::new(),
             alpha: 255,
             brushes: Vec::new(),
+            round_stroke,
             formats: Vec::new(),
             layouts: std::collections::HashMap::new(),
             measures: std::collections::HashMap::new(),
@@ -509,6 +536,7 @@ impl Renderer {
     /// Shift everything drawn from here on by `dx` DIPs. Reset with `0.0`.
     /// Used to slide a page in during a transition.
     pub fn set_translate(&mut self, dx: f32) {
+        self.translate = dx;
         let transform = if dx.abs() < 0.01 {
             windows::Foundation::Numerics::Matrix3x2::identity()
         } else {
@@ -612,6 +640,54 @@ impl Renderer {
         unsafe { self.target.FillRoundedRectangle(&rr as *const _, &b) };
     }
 
+    /// Vertical two-stop gradient clipped to a rounded rectangle, used for the
+    /// panel's soft darkroom wash.
+    pub fn fill_round_vertical(&mut self, rect: Rect, radius: f32, top: Rgba, bottom: Rgba) {
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: top.d2d(),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: bottom.d2d(),
+            },
+        ];
+        let Ok(collection) = (unsafe {
+            self.target.CreateGradientStopCollection(
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )
+        }) else {
+            self.fill_round(rect, radius, top.mix(bottom, 0.5));
+            return;
+        };
+        let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: windows::Foundation::Numerics::Vector2 {
+                x: rect.left,
+                y: rect.top,
+            },
+            endPoint: windows::Foundation::Numerics::Vector2 {
+                x: rect.left,
+                y: rect.bottom,
+            },
+        };
+        let Ok(brush) = (unsafe {
+            self.target
+                .CreateLinearGradientBrush(&props, None, &collection)
+        }) else {
+            self.fill_round(rect, radius, top.mix(bottom, 0.5));
+            return;
+        };
+        let rr = D2D1_ROUNDED_RECT {
+            rect: rect.to_d2d(),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        unsafe { self.target.FillRoundedRectangle(&rr as *const _, &brush) };
+    }
+
     pub fn stroke_round(&mut self, rect: Rect, radius: f32, width: f32, color: Rgba) {
         let b = self.brush(color);
         let rr = D2D1_ROUNDED_RECT {
@@ -627,6 +703,35 @@ impl Renderer {
                 None as Option<&ID2D1StrokeStyle>,
             )
         };
+    }
+
+    /// A round-capped line, used for the slanted bars in the slider controls.
+    pub fn stroke_line_round(
+        &mut self,
+        from: (f32, f32),
+        to: (f32, f32),
+        width: f32,
+        color: Rgba,
+    ) {
+        let Some(style) = self.round_stroke.clone() else {
+            return;
+        };
+        let b = self.brush(color);
+        unsafe {
+            let _ = self.target.DrawLine(
+                windows::Foundation::Numerics::Vector2 {
+                    x: from.0,
+                    y: from.1,
+                },
+                windows::Foundation::Numerics::Vector2 {
+                    x: to.0,
+                    y: to.1,
+                },
+                &b,
+                width,
+                Some(&style),
+            );
+        }
     }
 
     fn format(&mut self, font: &Font) -> IDWriteTextFormat {
@@ -721,8 +826,27 @@ impl Renderer {
     /// after Direct2D has finished the frame.
     pub fn icon(&mut self, name: &str, rect: Rect, size: f32, color: Rgba) {
         if crate::icons::glyph(name).is_some() {
-            self.icons.push((name.to_string(), rect, size, color));
+            let dx = self.translate;
+            let shifted = Rect {
+                left: rect.left + dx,
+                right: rect.right + dx,
+                ..rect
+            };
+            let clip = self.clip.map(|c| Rect {
+                left: c.left + dx,
+                right: c.right + dx,
+                ..c
+            });
+            self.icons
+                .push((name.to_string(), shifted, size, color, clip));
         }
+    }
+
+    /// Icons are drawn with GDI after the Direct2D frame, so an opaque popup
+    /// cannot hide them with a direct fill. Drop queued icons covered by it.
+    pub fn drop_icons_in(&mut self, rect: Rect) {
+        self.icons
+            .retain(|(_, r, _, _, _)| !r.intersects(&rect));
     }
 
     fn draw_icons(&mut self) {
@@ -733,7 +857,7 @@ impl Renderer {
         let queued = std::mem::take(&mut self.icons);
         unsafe {
             SetBkMode(self.mem_dc, TRANSPARENT);
-            for (name, rect, size, color) in queued {
+            for (name, rect, size, color, clip) in queued {
                 let Some(ch) = crate::icons::glyph(&name) else {
                     continue;
                 };
@@ -756,6 +880,17 @@ impl Renderer {
                     bottom: (rect.bottom * scale).round() as i32,
                 };
                 let before = self.copy_rect(icon_rect);
+                let saved_dc = clip.map(|c| {
+                    let saved = SaveDC(self.mem_dc);
+                    let _ = IntersectClipRect(
+                        self.mem_dc,
+                        (c.left * scale).floor() as i32,
+                        (c.top * scale).floor() as i32,
+                        (c.right * scale).ceil() as i32,
+                        (c.bottom * scale).ceil() as i32,
+                    );
+                    saved
+                });
                 let mut target = icon_rect;
                 let _ = DrawTextW(
                     self.mem_dc,
@@ -763,6 +898,9 @@ impl Renderer {
                     &mut target,
                     DT_SINGLELINE | DT_CENTER | DT_VCENTER,
                 );
+                if let Some(saved) = saved_dc {
+                    let _ = RestoreDC(self.mem_dc, saved);
+                }
                 let _ = SelectObject(self.mem_dc, old);
 
                 // GDI does not write alpha, so any pixel the glyph touched is
@@ -906,7 +1044,8 @@ impl Renderer {
         result
     }
 
-    pub fn push_clip(&self, rect: Rect) {
+    pub fn push_clip(&mut self, rect: Rect) {
+        self.clip = Some(rect);
         let r = rect.to_d2d();
         unsafe {
             self.target
@@ -914,7 +1053,8 @@ impl Renderer {
         };
     }
 
-    pub fn pop_clip(&self) {
+    pub fn pop_clip(&mut self) {
+        self.clip = None;
         unsafe { self.target.PopAxisAlignedClip() };
     }
 
