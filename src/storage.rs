@@ -47,6 +47,30 @@ pub struct HotkeyConfig {
     pub record_area: String,
 }
 
+impl HotkeyConfig {
+    /// Drop repeated combinations, keeping the first action that has them.
+    /// Older builds allowed duplicates, but Windows only registers the first
+    /// hotkey for a combination, so later duplicates never worked anyway.
+    pub fn drop_duplicate_bindings(&mut self) {
+        let mut seen: Vec<(u32, u32)> = Vec::new();
+        for slot in [
+            &mut self.capture_area,
+            &mut self.capture_fullscreen,
+            &mut self.open_panel,
+            &mut self.record_area,
+        ] {
+            let Some(key) = crate::hotkeys::parse(slot) else {
+                continue;
+            };
+            if seen.contains(&key) {
+                slot.clear();
+            } else {
+                seen.push(key);
+            }
+        }
+    }
+}
+
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
@@ -323,7 +347,9 @@ pub fn load_settings() -> Settings {
     let Ok(text) = fs::read_to_string(settings_file()) else {
         return Settings::default();
     };
-    serde_json::from_str(&text).unwrap_or_default()
+    let mut settings: Settings = serde_json::from_str(&text).unwrap_or_default();
+    settings.hotkeys.drop_duplicate_bindings();
+    settings
 }
 
 pub fn save_settings(settings: &Settings) {
@@ -388,5 +414,20 @@ mod tests {
         assert_eq!(crate::theme::parse_hex("5b8def"), Some(0x5B8DEF));
         assert_eq!(crate::theme::parse_hex("#12AB3"), None);
         assert_eq!(crate::theme::hex_string(0x12AB34), "#12AB34");
+    }
+
+    #[test]
+    fn duplicate_hotkeys_keep_only_the_first_action() {
+        let mut keys = HotkeyConfig {
+            capture_area: "F10".into(),
+            capture_fullscreen: "Ctrl+F10".into(),
+            open_panel: "F10".into(),
+            record_area: "Ctrl+0x79".into(),
+        };
+        keys.drop_duplicate_bindings();
+        assert_eq!(keys.capture_area, "F10");
+        assert_eq!(keys.capture_fullscreen, "Ctrl+F10");
+        assert_eq!(keys.open_panel, "");
+        assert_eq!(keys.record_area, "");
     }
 }

@@ -5,6 +5,16 @@ All notable changes to clipo are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Fixed
+
+- **Key bindings.** F10 and Alt+key combinations now register while recording
+  a binding, duplicate combinations are prevented (reassigning a used key
+  swaps the two actions), and each bound row has a clear button so an action
+  can be left without a hotkey. Older settings with duplicate bindings drop
+  the later duplicate on load.
+
 ## [0.5.1] - 2026-12-22
 
 ### Changed

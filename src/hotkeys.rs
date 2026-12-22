@@ -28,30 +28,36 @@ impl Hotkeys {
     }
 
     /// Register every non-empty spec. Failures are logged instead of fatal, so
-    /// one conflicting key never stops the app from starting.
+    /// one conflicting key never stops the app from starting. Duplicate specs
+    /// are skipped: the first action keeps the key and later ones are ignored.
     pub fn register(hwnd: HWND, specs: &[(String, Command)]) -> Self {
         let mut hotkeys = Self::empty();
+        let mut seen: Vec<(u32, u32)> = Vec::new();
         for (spec, command) in specs {
             if spec.trim().is_empty() {
                 continue;
             }
+            let Some(key) = parse(spec) else {
+                crate::controller::trace(&format!("hotkey not understood: {spec}"));
+                continue;
+            };
+            if seen.contains(&key) {
+                crate::controller::trace(&format!("hotkey duplicate ignored: {spec}"));
+                continue;
+            }
+            seen.push(key);
             let id = hotkeys.next_id;
             hotkeys.next_id += 1;
-            match parse(spec) {
-                Some((mods, vk)) => {
-                    let result = unsafe {
-                        RegisterHotKey(
-                            Some(hwnd),
-                            id,
-                            HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0),
-                            vk,
-                        )
-                    };
-                    if let Err(error) = result {
-                        crate::controller::trace(&format!("hotkey {spec} failed: {error:?}"));
-                    }
-                }
-                None => crate::controller::trace(&format!("hotkey not understood: {spec}")),
+            let result = unsafe {
+                RegisterHotKey(
+                    Some(hwnd),
+                    id,
+                    HOT_KEY_MODIFIERS(key.0 | MOD_NOREPEAT.0),
+                    key.1,
+                )
+            };
+            if let Err(error) = result {
+                crate::controller::trace(&format!("hotkey {spec} failed: {error:?}"));
             }
             hotkeys.bindings.push(Binding {
                 command: *command,
@@ -357,6 +363,15 @@ pub fn format(mods: u32, vk: u32) -> String {
     parts.join("+")
 }
 
+/// True when both specs parse to the same modifiers and virtual key. Empty
+/// specs never match: an unset binding is not a collision.
+pub fn same_binding(a: &str, b: &str) -> bool {
+    let (Some(key_a), Some(key_b)) = (parse(a), parse(b)) else {
+        return false;
+    };
+    key_a == key_b
+}
+
 /// Canonical display for a stored spec. Older builds saved unmapped keys as
 /// hex (for example `Ctrl+0xC0`); show them as their key name when known.
 pub fn display(spec: &str) -> String {
@@ -399,5 +414,14 @@ mod tests {
     fn unrecognized_keys_stay_as_hex() {
         assert_eq!(format(MOD_CONTROL.0, 0xE8), "Ctrl+0xE8");
         assert_eq!(parse("Ctrl+0xE8"), Some((MOD_CONTROL.0, 0xE8)));
+    }
+
+    #[test]
+    fn same_binding_compares_parsed_keys() {
+        assert!(same_binding("F10", "f10"));
+        assert!(same_binding("Ctrl+F10", "Ctrl+0x79"));
+        assert!(!same_binding("Ctrl+F10", "F10"));
+        assert!(!same_binding("", ""));
+        assert!(!same_binding("F10", ""));
     }
 }

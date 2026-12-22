@@ -140,6 +140,42 @@ enum Bind {
     Record,
 }
 
+fn bind_value<'a>(hotkeys: &'a storage::HotkeyConfig, bind: Bind) -> &'a str {
+    match bind {
+        Bind::Area => &hotkeys.capture_area,
+        Bind::Fullscreen => &hotkeys.capture_fullscreen,
+        Bind::Panel => &hotkeys.open_panel,
+        Bind::Record => &hotkeys.record_area,
+    }
+}
+
+fn bind_slot<'a>(hotkeys: &'a mut storage::HotkeyConfig, bind: Bind) -> &'a mut String {
+    match bind {
+        Bind::Area => &mut hotkeys.capture_area,
+        Bind::Fullscreen => &mut hotkeys.capture_fullscreen,
+        Bind::Panel => &mut hotkeys.open_panel,
+        Bind::Record => &mut hotkeys.record_area,
+    }
+}
+
+/// Bind a key combination to one action. If another action already uses the
+/// same keys they swap: the other action takes this action's previous keys
+/// (which may be empty), so no two actions ever share a combination.
+fn assign_binding(bind: Bind, spec: String) {
+    update(|s| {
+        let previous = bind_value(&s.hotkeys, bind).to_string();
+        let conflict = [Bind::Area, Bind::Fullscreen, Bind::Panel, Bind::Record]
+            .into_iter()
+            .find(|&other| {
+                other != bind && hotkeys::same_binding(bind_value(&s.hotkeys, other), &spec)
+            });
+        if let Some(other) = conflict {
+            *bind_slot(&mut s.hotkeys, other) = previous;
+        }
+        *bind_slot(&mut s.hotkeys, bind) = spec;
+    });
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hit {
     CaptureArea,
@@ -190,6 +226,10 @@ enum Hit {
     BindFullscreen,
     BindPanel,
     BindRecord,
+    ClearBindArea,
+    ClearBindFullscreen,
+    ClearBindPanel,
+    ClearBindRecord,
     ResetHotkeys,
     ResetSettings,
     CheckUpdates,
@@ -1357,6 +1397,17 @@ fn action(hit: Hit) {
             // Stop listening to real hotkeys while recording a new one,
             // otherwise pressing F10 would fire the screenshot overlay.
             Command::DisableHotkeys.post(state::with(|s| s.controller));
+        }
+        Hit::ClearBindArea | Hit::ClearBindFullscreen | Hit::ClearBindPanel | Hit::ClearBindRecord => {
+            let bind = match hit {
+                Hit::ClearBindArea => Bind::Area,
+                Hit::ClearBindFullscreen => Bind::Fullscreen,
+                Hit::ClearBindPanel => Bind::Panel,
+                _ => Bind::Record,
+            };
+            set_listening(None);
+            update(|s| bind_slot(&mut s.hotkeys, bind).clear());
+            reload_hotkeys();
         }
         Hit::ResetHotkeys => {
             PANEL.with(|c| {
@@ -2693,50 +2744,70 @@ fn draw_settings(
     let binds = [
         (
             Hit::BindArea,
+            Hit::ClearBindArea,
             "settings.hotkeys.capture_area",
             settings.hotkeys.capture_area.clone(),
             Bind::Area,
             "b.hk.area",
+            "b.hk.clear_area",
         ),
         (
             Hit::BindFullscreen,
+            Hit::ClearBindFullscreen,
             "settings.hotkeys.capture_fullscreen",
             settings.hotkeys.capture_fullscreen.clone(),
             Bind::Fullscreen,
             "b.hk.full",
+            "b.hk.clear_full",
         ),
         (
             Hit::BindPanel,
+            Hit::ClearBindPanel,
             "settings.hotkeys.open_panel",
             settings.hotkeys.open_panel.clone(),
             Bind::Panel,
             "b.hk.panel",
+            "b.hk.clear_panel",
         ),
         (
             Hit::BindRecord,
+            Hit::ClearBindRecord,
             "settings.hotkeys.record_area",
             settings.hotkeys.record_area.clone(),
             Bind::Record,
             "b.hk.record",
+            "b.hk.clear_record",
         ),
     ];
 
-    for (hit, label, value, bind, key) in binds {
+    for (hit, clear_hit, label, value, bind, key, clear_key) in binds {
         let row = Rect::new(col.left, ry, col.width(), 50.0);
         setting_row(ui, row, &i18n::t(label), None, true);
         let active = listening == Some(bind);
         let shown = hotkeys::display(&value);
+        let has_value = !shown.trim().is_empty();
         let text = if active {
             i18n::t("settings.hotkeys.press")
-        } else if shown.trim().is_empty() {
+        } else if !has_value {
             i18n::t("settings.hotkeys.none")
         } else {
             shown
         };
-        let w = (18.0 + text.chars().count() as f32 * 7.2).max(66.0);
-        let chip = Rect::new(row.right - w, row.top + 13.0, w, 26.0);
+        let chip_font = Font::new(TEXT_FAMILY, 10.5);
+        let (measured, _) = ui.r.measure(&text, &chip_font, 1_000.0);
+        let w = (measured + 22.0).max(66.0);
+        let chip_right = if has_value {
+            row.right - 30.0
+        } else {
+            row.right
+        };
+        let chip = Rect::new(chip_right - w, row.top + 13.0, w, 26.0);
         ui.interact(hit, key, chip);
         ui.chip(chip, &text, active);
+        if has_value {
+            let clear = Rect::new(row.right - 26.0, row.top + 13.0, 26.0, 26.0);
+            ui.glyph_button(clear_hit, clear_key, clear, "x");
+        }
         ry += 50.0;
     }
 
@@ -3026,12 +3097,7 @@ fn on_key(vk: u32) -> KeyResult {
     }
 
     let spec = hotkeys::format(modifier_state(), vk);
-    update(|s| match bind {
-        Bind::Area => s.hotkeys.capture_area = spec.clone(),
-        Bind::Fullscreen => s.hotkeys.capture_fullscreen = spec.clone(),
-        Bind::Panel => s.hotkeys.open_panel = spec.clone(),
-        Bind::Record => s.hotkeys.record_area = spec.clone(),
-    });
+    assign_binding(bind, spec);
     reload_hotkeys();
     set_listening(None);
     KeyResult::Redraw
@@ -3060,6 +3126,71 @@ fn modifier_state() -> u32 {
 // ---------------------------------------------------------------------------
 // Window procedure
 // ---------------------------------------------------------------------------
+
+/// Shared key-down path for `WM_KEYDOWN` and, while capturing a binding,
+/// `WM_SYSKEYDOWN` (Windows sends F10 and Alt+key combinations as system
+/// keys, so without this F10 could never be recorded as a hotkey).
+unsafe fn handle_keydown(hwnd: HWND, vk: u32) -> LRESULT {
+    unsafe {
+        let hex_editing = PANEL.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .is_some_and(|p| p.hex_edit.is_some())
+        });
+        if hex_editing {
+            if vk == 0x1B {
+                PANEL.with(|cell| {
+                    if let Some(p) = cell.borrow_mut().as_mut() {
+                        p.hex_edit = None;
+                    }
+                });
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            return LRESULT(0);
+        }
+        let popup_open = PANEL.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .is_some_and(|p| p.open_select.is_some() || p.ctx_menu.is_some())
+        });
+        if popup_open {
+            if vk == 0x1B {
+                PANEL.with(|cell| {
+                    if let Some(p) = cell.borrow_mut().as_mut() {
+                        p.open_select = None;
+                        p.ctx_menu = None;
+                    }
+                });
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            return LRESULT(0);
+        }
+        let confirm_open = PANEL.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .is_some_and(|p| p.confirm.is_some())
+        });
+        if confirm_open {
+            if vk == 0x1B {
+                PANEL.with(|cell| {
+                    if let Some(p) = cell.borrow_mut().as_mut() {
+                        p.confirm = None;
+                    }
+                });
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            return LRESULT(0);
+        }
+        match on_key(vk) {
+            KeyResult::Redraw => {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            KeyResult::Close => hide(),
+            KeyResult::Ignore => {}
+        }
+        LRESULT(0)
+    }
+}
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
@@ -3334,65 +3465,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 LRESULT(0)
             }
-            WM_KEYDOWN => {
-                let hex_editing = PANEL.with(|cell| {
+            WM_KEYDOWN => handle_keydown(hwnd, wparam.0 as u32),
+            WM_SYSKEYDOWN => {
+                // F10 and Alt+key arrive as system keys. Capture them only
+                // while recording a binding; otherwise leave Alt+F4 and other
+                // system shortcuts to the default window procedure.
+                let listening = PANEL.with(|cell| {
                     cell.borrow()
                         .as_ref()
-                        .is_some_and(|p| p.hex_edit.is_some())
+                        .is_some_and(|p| p.listening.is_some())
                 });
-                if hex_editing {
-                    if wparam.0 as u32 == 0x1B {
-                        PANEL.with(|cell| {
-                            if let Some(p) = cell.borrow_mut().as_mut() {
-                                p.hex_edit = None;
-                            }
-                        });
-                        let _ = InvalidateRect(Some(hwnd), None, false);
-                    }
-                    return LRESULT(0);
+                if listening {
+                    handle_keydown(hwnd, wparam.0 as u32)
+                } else {
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
                 }
-                let popup_open = PANEL.with(|cell| {
-                    cell.borrow()
-                        .as_ref()
-                        .is_some_and(|p| p.open_select.is_some() || p.ctx_menu.is_some())
-                });
-                if popup_open {
-                    if wparam.0 as u32 == 0x1B {
-                        PANEL.with(|cell| {
-                            if let Some(p) = cell.borrow_mut().as_mut() {
-                                p.open_select = None;
-                                p.ctx_menu = None;
-                            }
-                        });
-                        let _ = InvalidateRect(Some(hwnd), None, false);
-                    }
-                    return LRESULT(0);
-                }
-                let confirm_open = PANEL.with(|cell| {
-                    cell.borrow()
-                        .as_ref()
-                        .is_some_and(|p| p.confirm.is_some())
-                });
-                if confirm_open {
-                    if wparam.0 as u32 == 0x1B {
-                        PANEL.with(|cell| {
-                            if let Some(p) = cell.borrow_mut().as_mut() {
-                                p.confirm = None;
-                            }
-                        });
-                        let _ = InvalidateRect(Some(hwnd), None, false);
-                    }
-                    return LRESULT(0);
-                }
-                match on_key(wparam.0 as u32) {
-                    KeyResult::Redraw => {
-                        let _ = InvalidateRect(Some(hwnd), None, false);
-                    }
-                    KeyResult::Close => hide(),
-                    KeyResult::Ignore => {}
-                }
-                LRESULT(0)
             }
+            // Swallow the matching system key-up/char while the panel is
+            // focused so F10 does not activate a menu or beep.
+            WM_SYSKEYUP | WM_SYSCHAR => LRESULT(0),
             WM_CHAR => {
                 let ch = char::from_u32(wparam.0 as u32).unwrap_or('\0');
                 let (changed, apply) = PANEL.with(|cell| {
