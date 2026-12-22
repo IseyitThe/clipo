@@ -1,6 +1,6 @@
 [package]
 name = "clipo"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2024"
 description = "Screenshot and screen recording tool for Windows"
 authors = ["Alper"]
