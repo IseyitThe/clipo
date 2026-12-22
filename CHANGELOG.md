@@ -5,6 +5,20 @@ All notable changes to clipo are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Changed
+
+- **Recording border and floating bars.** The Windows Graphics Capture
+  colored border around the monitor is turned off on Windows 11 builds that
+  support borderless capture. The F9 ready bar, its select popups, the
+  recording timer pill, the screenshot hint bar, and the quick editor
+  toolbar now share the warm graphite palette and follow the chosen accent
+  and background colors.
+- **Compact recording pill.** After recording starts, the bar is now a small
+  timer pill with a red dot, a round square-icon Stop button, and the F9
+  hint instead of a wide labeled Stop button.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

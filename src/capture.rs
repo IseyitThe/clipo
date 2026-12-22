@@ -97,6 +97,13 @@ fn create_ctx() -> Result<Ctx> {
     })
 }
 
+/// Ask Windows Graphics Capture to skip its colored capture-in-progress
+/// border. Only newer Windows 11 builds honor this; older builds return an
+/// error and keep the system border.
+fn prefer_borderless(session: &GraphicsCaptureSession) {
+    let _ = session.SetIsBorderRequired(false);
+}
+
 fn with_ctx<T>(f: impl FnOnce(&Ctx) -> Result<T>) -> Result<T> {
     CTX.with(|cell| {
         let mut slot = cell.borrow_mut();
@@ -121,6 +128,7 @@ pub fn capture_monitor(monitor: &Monitor, include_cursor: bool) -> Result<Frame>
         )?;
         let session = pool.CreateCaptureSession(&item)?;
         let _ = session.SetIsCursorCaptureEnabled(include_cursor);
+        prefer_borderless(&session);
         session.StartCapture()?;
 
         let deadline = Instant::now() + Duration::from_millis(750);
@@ -218,6 +226,7 @@ impl MonitorStream {
             )?;
             let session = pool.CreateCaptureSession(&item)?;
             let _ = session.SetIsCursorCaptureEnabled(include_cursor);
+            prefer_borderless(&session);
             session.StartCapture()?;
             Ok(Self {
                 _item: item,

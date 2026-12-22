@@ -44,6 +44,32 @@ impl Rgba {
         }
     }
 
+    /// Composite this color over an opaque background.
+    pub fn over(self, background: Self) -> Self {
+        let a = self.a.clamp(0.0, 1.0);
+        let inv = 1.0 - a;
+        let out_a = a + background.a * inv;
+        if out_a <= 0.0 {
+            return Self::transparent();
+        }
+        Self {
+            r: (self.r * a + background.r * background.a * inv) / out_a,
+            g: (self.g * a + background.g * background.a * inv) / out_a,
+            b: (self.b * a + background.b * background.a * inv) / out_a,
+            a: out_a,
+        }
+    }
+
+    /// Convert to a GDI COLORREF (`0x00BBGGRR`). Alpha is ignored; flatten
+    /// translucent roles first with `over` when drawing through GDI.
+    pub fn to_gdi(self) -> u32 {
+        let hex = self.to_hex();
+        let r = hex & 0xFF;
+        let g = (hex >> 8) & 0xFF;
+        let b = (hex >> 16) & 0xFF;
+        r | (g << 8) | (b << 16)
+    }
+
     pub fn d2d(self) -> D2D1_COLOR_F {
         D2D1_COLOR_F {
             r: self.r,
@@ -103,7 +129,43 @@ pub struct Palette {
     pub info: Rgba,
 }
 
+/// Roles for floating bars and GDI overlays, matching the panel's warm
+/// graphite look. Translucent borders are flattened over the bar surface so
+/// the same values work in GDI (which has no alpha) and Direct2D.
+#[derive(Clone, Copy)]
+pub struct BarPalette {
+    pub bg: Rgba,
+    pub hover: Rgba,
+    pub active: Rgba,
+    pub border: Rgba,
+    pub border_soft: Rgba,
+    pub text: Rgba,
+    pub muted: Rgba,
+    pub faint: Rgba,
+    pub accent: Rgba,
+    pub accent_hover: Rgba,
+    pub on_accent: Rgba,
+}
+
 impl Palette {
+    pub fn bar(self) -> BarPalette {
+        let bg = self.surface;
+        let border_soft = self.border.mix(self.border_strong, 0.35).over(bg);
+        BarPalette {
+            bg,
+            hover: self.surface_hover,
+            active: self.surface_active,
+            border: self.border_strong.over(bg),
+            border_soft,
+            text: self.text,
+            muted: self.text_muted,
+            faint: self.text_faint,
+            accent: self.accent,
+            accent_hover: self.accent_hover,
+            on_accent: self.on_accent,
+        }
+    }
+
     /// Replace the accent roles with a custom colour, deriving hover and
     /// readable on-accent tones from its brightness.
     pub fn with_accent(self, hex: u32) -> Self {

@@ -21,18 +21,19 @@ use windows::core::{BOOL, PCWSTR, w};
 
 use crate::capture::{self, Frame};
 use crate::monitor::{self, Monitor, RectI};
-use crate::{i18n, state};
+use crate::{i18n, panel, state};
 
 const CLASS: PCWSTR = w!("clipo.overlay");
 
 /// Timer that advances the quick editor's toolbar hover fades.
 const TIMER_HOVER: usize = 1;
 
-const ACCENT: u32 = 0x00FF8B6E; // matches the panel accent, 0x00BBGGRR
 /// Neutral light-grey outline for the captured area (between white and grey).
 const AREA_BORDER: u32 = 0x00CCCCCC;
-const HINT_BG: u32 = 0x00_1A_1A_1F;
-const TEXT: u32 = 0x00F2F2F5;
+
+fn bar_colors() -> crate::theme::BarPalette {
+    panel::palette().bar()
+}
 
 struct OverlayWin {
     hwnd: HWND,
@@ -1062,12 +1063,14 @@ fn paint(hwnd: HWND, ps_dc: HDC, dirty: RECT) {
                     right: pill_x + pill_w,
                     bottom: pill_y + pill_h,
                 };
-                win.back.fill_round_aa(pill, ACCENT, pill_h as f32 / 2.0);
+                let palette = panel::palette();
+                win.back
+                    .fill_round_aa(pill, palette.accent.to_gdi(), pill_h as f32 / 2.0);
                 session.pill_font.draw(
                     dc,
                     &label,
                     RECT { left: pill_x, top: pill_y, ..pill },
-                    0x00_14_1A_22,
+                    palette.on_accent.to_gdi(),
                     true,
                 );
             }
@@ -1114,8 +1117,10 @@ fn paint(hwnd: HWND, ps_dc: HDC, dirty: RECT) {
 /// move, resize, undo, save and cancel. Wraps into as many lines as it needs
 /// and gives up on crops too small to hold it.
 fn draw_editor_hint(session: &Session, win: &OverlayWin, dc: HDC, ed: &editor::Editor) {
-    const LABEL: u32 = 0x00D1_C9C9;
-    const RING: u32 = 0x0038_3840;
+    let colors = bar_colors();
+    let label = colors.muted.mix(colors.text, 0.35).to_gdi();
+    let border_ink = colors.border.to_gdi();
+    let bg = colors.bg.to_gdi();
     let s = ed.scale;
     let px = |v: f32| (v * s).round() as i32;
     let (cw, ch) = ed.size;
@@ -1194,8 +1199,8 @@ fn draw_editor_hint(session: &Session, win: &OverlayWin, dc: HDC, ed: &editor::E
         right: left + pill_w + 1,
         bottom: bottom + 1,
     };
-    win.back.fill_round_aa(ring, RING, pill_h as f32 / 2.0 + 1.0);
-    win.back.fill_round_aa(pill, HINT_BG, pill_h as f32 / 2.0);
+    win.back.fill_round_aa(ring, border_ink, pill_h as f32 / 2.0 + 1.0);
+    win.back.fill_round_aa(pill, bg, pill_h as f32 / 2.0);
     let mut ty = top + pad_v;
     for line in &lines {
         let (lw, _) = session.hint_font.measure(dc, line);
@@ -1208,7 +1213,7 @@ fn draw_editor_hint(session: &Session, win: &OverlayWin, dc: HDC, ed: &editor::E
                 right: x0 + (cw + lw) / 2,
                 bottom: ty + lh,
             },
-            LABEL,
+            label,
             false,
         );
         ty += line_h;
@@ -1432,8 +1437,10 @@ fn draw_tool_tip(
     index: usize,
     text: &str,
 ) {
-    const LABEL: u32 = 0x00F2_F2F5;
-    const RING: u32 = 0x0038_3840;
+    let colors = bar_colors();
+    let label = colors.text.to_gdi();
+    let border_ink = colors.border.to_gdi();
+    let bg = colors.bg.to_gdi();
     let s = session.hint_scale;
     let px = |v: f32| (v * s).round() as i32;
     let (tw, th) = session.hint_font.measure(dc, text);
@@ -1467,8 +1474,8 @@ fn draw_tool_tip(
         right: left + pill_w + 1,
         bottom: top + pill_h + 1,
     };
-    win.back.fill_round_aa(ring, RING, pill_h as f32 / 2.0 + 1.0);
-    win.back.fill_round_aa(pill, HINT_BG, pill_h as f32 / 2.0);
+    win.back.fill_round_aa(ring, border_ink, pill_h as f32 / 2.0 + 1.0);
+    win.back.fill_round_aa(pill, bg, pill_h as f32 / 2.0);
     session.hint_font.draw(
         dc,
         text,
@@ -1478,7 +1485,7 @@ fn draw_tool_tip(
             right: pill.right - pad_h,
             bottom: pill.bottom - pad_v,
         },
-        LABEL,
+        label,
         false,
     );
 }
@@ -1497,9 +1504,14 @@ fn shift_rect(rect: RECT, dx: i32, dy: i32) -> RECT {
 /// would press shown as a chip. Everything is measured so the bar fits the
 /// longest translation.
 fn draw_hints(session: &Session, win: &OverlayWin, dc: HDC, width: i32) {
-    const LABEL: u32 = 0x00D1_C9C9;
-    const KEY_BG: u32 = 0x0031_2A2A;
-    const RING: u32 = 0x0038_3840;
+    let colors = bar_colors();
+    let label = colors.muted.mix(colors.text, 0.35).to_gdi();
+    let key_ink = colors.muted.to_gdi();
+    let border_ink = colors.border.to_gdi();
+    let bg = colors.bg.to_gdi();
+    let chip_ink = colors.border_soft.to_gdi();
+    let divider = colors.border_soft.to_gdi();
+    let icon_ink = colors.text.to_gdi();
 
     let s = session.hint_scale;
     let px = |v: f32| (v * s).round() as i32;
@@ -1573,8 +1585,8 @@ fn draw_hints(session: &Session, win: &OverlayWin, dc: HDC, width: i32) {
         right: bar.right + 1,
         bottom: bar.bottom + 1,
     };
-    win.back.fill_round_aa(ring, RING, 14.0 * s + 1.0);
-    win.back.fill_round_aa(bar, HINT_BG, 14.0 * s);
+    win.back.fill_round_aa(ring, border_ink, 14.0 * s + 1.0);
+    win.back.fill_round_aa(bar, bg, 14.0 * s);
 
     let mid = (bar.top + bar.bottom) / 2;
     let mut x = bar.left + pad;
@@ -1592,7 +1604,7 @@ fn draw_hints(session: &Session, win: &OverlayWin, dc: HDC, width: i32) {
                     right: x + iw,
                     bottom: icon_top + ih,
                 },
-                TEXT,
+                icon_ink,
                 false,
             );
             x += iw + icon_gap;
@@ -1607,8 +1619,15 @@ fn draw_hints(session: &Session, win: &OverlayWin, dc: HDC, width: i32) {
                 right: x + kw + chip_pad * 2,
                 bottom: chip_top + chip_h,
             };
-            win.back.fill_round_aa(chip, KEY_BG, 7.0 * s);
-            session.hint_key.draw(dc, key, chip, TEXT, true);
+            let chip_rim = RECT {
+                left: chip.left - 1,
+                top: chip.top - 1,
+                right: chip.right + 1,
+                bottom: chip.bottom + 1,
+            };
+            win.back.fill_round_aa(chip_rim, chip_ink, 7.0 * s + 1.0);
+            win.back.fill_round_aa(chip, bg, 7.0 * s);
+            session.hint_key.draw(dc, key, chip, key_ink, true);
             x = chip.right + key_gap;
         }
 
@@ -1623,7 +1642,7 @@ fn draw_hints(session: &Session, win: &OverlayWin, dc: HDC, width: i32) {
                 right: x + lw,
                 bottom: label_top + lh,
             },
-            LABEL,
+            label,
             false,
         );
         x += lw;
@@ -1638,7 +1657,7 @@ fn draw_hints(session: &Session, win: &OverlayWin, dc: HDC, width: i32) {
                     right: divider_x + 1,
                     bottom: mid + px(9.0),
                 },
-                0x0042_3A3A,
+                divider,
             );
             x = divider_x + 1 + divider_gap;
         }

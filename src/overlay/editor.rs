@@ -1087,13 +1087,20 @@ pub fn draw_toolbar(
     hover: &[f32; 11],
     icon: &gdi::Text,
 ) {
-    const BAR: u32 = 0x00_1A_1A_1F;
-    const EDGE: u32 = 0x00_3A_3A44;
-    const ACTIVE: u32 = 0x00_32_323A;
-    const HOVER: u32 = 0x00_34_343E;
-    const HOVER_ACTIVE: u32 = 0x00_4C_4C58;
-    const ICON: u32 = 0x00_F2_F2F5;
-    const ICON_DIM: u32 = 0x00_A8_A8_B2;
+    let p = crate::panel::palette().bar();
+    let bar = p.bg.to_gdi();
+    let edge = p.border.to_gdi();
+    let active_bg = p.active.mix(p.accent, 0.16).to_gdi();
+    let hover_bg = p.hover.to_gdi();
+    let hover_active = p.active.mix(p.accent, 0.26).to_gdi();
+    let icon_ink = p.text.to_gdi();
+    let icon_dim = p.muted.to_gdi();
+    let active_icon = p.accent.to_gdi();
+    let active_icon_hover = p.accent_hover.to_gdi();
+    let swatch_halo = p.hover.to_gdi();
+    let selected_ring = p.text.to_gdi();
+    let confirm_icon = p.accent.to_gdi();
+    let confirm_icon_hover = p.accent_hover.to_gdi();
 
     let name = |tool: Tool| match tool {
         Tool::Pen => "pencil",
@@ -1113,16 +1120,16 @@ pub fn draw_toolbar(
         right: layout.bar.right + 1,
         bottom: layout.bar.bottom + 1,
     };
-    surface.fill_round_aa(rim, EDGE, radius + 1.0);
-    surface.fill_round_aa(layout.bar, BAR, radius);
+    surface.fill_round_aa(rim, edge, radius + 1.0);
+    surface.fill_round_aa(layout.bar, bar, radius);
 
     for (i, (slot, rect)) in layout.tools.iter().enumerate() {
         let active = *slot == tool;
         let h = hover[i];
         let r = (rect.right - rect.left) as f32 / 2.0;
         if active || h > 0.01 {
-            let base = if active { ACTIVE } else { BAR };
-            let lit = mix(base, if active { HOVER_ACTIVE } else { HOVER }, h);
+            let base = if active { active_bg } else { bar };
+            let lit = mix(base, if active { hover_active } else { hover_bg }, h);
             surface.fill_round_aa(*rect, lit, r);
         }
         if let Some(glyph) = crate::icons::glyph(name(*slot)) {
@@ -1131,9 +1138,9 @@ pub fn draw_toolbar(
             let x = rect.left + ((rect.right - rect.left) - w) / 2;
             let y = rect.top + ((rect.bottom - rect.top) - hgt) / 2;
             let ink = if active {
-                ICON
+                mix(active_icon, active_icon_hover, h)
             } else {
-                mix(ICON_DIM, ICON, h)
+                mix(icon_dim, icon_ink, h)
             };
             icon.draw(
                 dc,
@@ -1162,7 +1169,7 @@ pub fn draw_toolbar(
                 right: rect.right + grow,
                 bottom: rect.bottom + grow,
             };
-            surface.fill_round_aa(halo, mix(BAR, 0x00_55_5560, h), (cycle + grow as f32 * 2.0) / 2.0);
+            surface.fill_round_aa(halo, mix(bar, swatch_halo, h), (cycle + grow as f32 * 2.0) / 2.0);
         }
         if swatch == color {
             let ring = RECT {
@@ -1171,7 +1178,7 @@ pub fn draw_toolbar(
                 right: rect.right + 3,
                 bottom: rect.bottom + 3,
             };
-            surface.fill_round_aa(ring, 0x00_FF_FF_FF, (ring.right - ring.left) as f32 / 2.0);
+            surface.fill_round_aa(ring, selected_ring, (ring.right - ring.left) as f32 / 2.0);
         }
         surface.fill_round_aa(*rect, swatch, cycle / 2.0);
     }
@@ -1181,7 +1188,7 @@ pub fn draw_toolbar(
         let r = (layout.confirm.right - layout.confirm.left) as f32 / 2.0;
         surface.fill_round_aa(
             layout.confirm,
-            mix(BAR, HOVER, confirm_hover),
+            mix(bar, hover_bg, confirm_hover),
             r,
         );
     }
@@ -1190,7 +1197,7 @@ pub fn draw_toolbar(
         let (w, h) = icon.measure(dc, &text);
         let x = layout.confirm.left + ((layout.confirm.right - layout.confirm.left) - w) / 2;
         let y = layout.confirm.top + ((layout.confirm.bottom - layout.confirm.top) - h) / 2;
-        let ink = mix(0x00_4D_D9_4D, 0x00_6E_F0_6E, confirm_hover);
+        let ink = mix(confirm_icon, confirm_icon_hover, confirm_hover);
         icon.draw(
             dc,
             &text,

@@ -1,6 +1,5 @@
 //! Screen recording: full monitor to H.264 MP4 via Windows Graphics Capture
-//! and Media Foundation, with a floating bar styled like the screenshot
-//! hint bar.
+//! and Media Foundation, with a floating bar that follows the panel palette.
 //!
 //! `F9` dims the monitor under the cursor with a live (not frozen) veil and
 //! opens a pre-recording bar. It holds microphone and system audio switches,
@@ -84,32 +83,21 @@ const CHIP_H: f32 = 24.0;
 const POPUP_GAP: f32 = 6.0;
 const POPUP_PAD: f32 = 8.0;
 const POPUP_ROW: f32 = 30.0;
-const REC_W: f32 = 240.0;
+const REC_W: f32 = 170.0;
 const RES_SELECT_W: f32 = 88.0;
 const FPS_SELECT_W: f32 = 88.0;
 const FPS_OPTIONS: [u32; 2] = [30, 60];
 const HEIGHT_OPTIONS: [u32; 5] = [2160, 1440, 1080, 720, 480];
 
-// Colours from the screenshot hint bar (dark chip, subtle ring, blue accent
-// from the overlay's selection colour).
-const HINT_BG: Rgba = Rgba::rgb(0x1A1A1F);
-const RING: Rgba = Rgba::rgb(0x383840);
-const DIVIDER: Rgba = Rgba::rgb(0x423A3A);
-const LABEL: Rgba = Rgba::rgb(0xD1C9C9);
-const TEXT: Rgba = Rgba::rgb(0xF2F2F5);
-const DIM: Rgba = Rgba::rgb(0x8A8588);
-const KEY_BG: Rgba = Rgba::rgb(0x312A2A);
-const SWITCH_OFF: Rgba = Rgba::rgb(0x3A3A42);
-const KNOB_OFF: Rgba = Rgba::rgb(0xB0AAAA);
-const REC_DOT: Rgba = Rgba::rgb(0xFF5A5A);
+const REC_DOT: Rgba = Rgba::rgb(0xFF5F57);
 
 /// Largest audio buffer needed per video frame at 30 fps.
 const AUDIO_BUFFER_BYTES: u32 = (SAMPLE_RATE / 30) * CHANNELS as u32 * 2;
 
 const STOP_RECT_DIPS: Rect = Rect {
-    left: 92.0,
+    left: 84.0,
     top: 8.0,
-    right: 182.0,
+    right: 114.0,
     bottom: 38.0,
 };
 
@@ -1694,8 +1682,13 @@ fn draw_label(
     w
 }
 
+fn bar_palette() -> crate::theme::BarPalette {
+    panel::palette().bar()
+}
+
 fn draw_key_chip(renderer: &mut Renderer, rect: Rect, text: &str) {
-    renderer.fill_round(rect, 7.0, KEY_BG);
+    let palette = bar_palette();
+    renderer.stroke_round(rect.inset(0.5), 6.5, 1.0, palette.border_soft);
     let font = key_font();
     let (w, h) = renderer.measure(text, &font, 10_000.0);
     renderer.text(
@@ -1707,27 +1700,27 @@ fn draw_key_chip(renderer: &mut Renderer, rect: Rect, text: &str) {
             w + 1.0,
             h + 1.0,
         ),
-        TEXT,
+        palette.muted,
     );
-}
-
-/// The panel's accent, shared so the recording bar follows the chosen color.
-fn accent_colors() -> (Rgba, Rgba, Rgba) {
-    let palette = panel::palette();
-    (palette.accent, palette.accent_hover, palette.on_accent)
 }
 
 fn draw_switch(renderer: &mut Renderer, rect: Rect, t: f32) {
     let t = t.clamp(0.0, 1.0);
-    let (accent, _, _) = accent_colors();
-    renderer.fill_round(rect, rect.height() / 2.0, SWITCH_OFF.mix(accent, t));
+    let palette = bar_palette();
+    renderer.fill_round(rect, rect.height() / 2.0, palette.active.mix(palette.accent, t));
+    renderer.stroke_round(
+        rect.inset(0.5),
+        (rect.height() - 1.0) / 2.0,
+        1.0,
+        palette.border_soft.mix(palette.accent, t),
+    );
     let knob = rect.height() - 4.0;
     let travel = (rect.width() - knob - 4.0).max(0.0);
     let knob_x = rect.left + 2.0 + travel * t;
     renderer.fill_round(
         Rect::new(knob_x, rect.top + 2.0, knob, knob),
         knob / 2.0,
-        KNOB_OFF.mix(TEXT, t),
+        palette.muted.mix(palette.on_accent, t),
     );
 }
 
@@ -1780,11 +1773,11 @@ fn draw_selector(
     hover_t: f32,
 ) {
     let hover = if hovered { hover_t.clamp(0.0, 1.0) } else { 0.0 };
-    let (accent, _, _) = accent_colors();
+    let palette = bar_palette();
     let bg = if open {
-        KEY_BG.mix(accent, 0.14)
+        palette.hover.mix(palette.accent, 0.16)
     } else {
-        KEY_BG.mix(Rgba::rgb(0x3B3338), hover)
+        palette.hover.mix(palette.active, hover)
     };
     renderer.fill_round(rect, 8.0, bg);
     let font = selector_font();
@@ -1800,7 +1793,7 @@ fn draw_selector(
             w + 1.0,
             h + 1.0,
         ),
-        if empty { DIM } else { TEXT },
+        if empty { palette.faint } else { palette.text },
     );
     renderer.icon(
         "chevron-down",
@@ -1811,14 +1804,14 @@ fn draw_selector(
             12.0,
         ),
         12.0,
-        LABEL,
+        palette.muted,
     );
 }
 
 fn draw_divider(renderer: &mut Renderer, x: f32, center_y: f32) -> f32 {
     renderer.fill(
         Rect::new(x + DIV_GAP, center_y - 9.0, 1.0, 18.0),
-        DIVIDER,
+        bar_palette().border_soft,
     );
     x + DIV_TOTAL
 }
@@ -1884,16 +1877,16 @@ fn draw_ready(
 ) -> Vec<(ReadyHit, Rect)> {
     let mut hits = Vec::new();
     let mid = BAR_H / 2.0;
-    let (accent, accent_hover, on_accent) = accent_colors();
+    let p = bar_palette();
     let scale = ready.monitor.scale();
     renderer.begin();
     renderer.clear(Rgba::transparent());
-    renderer.fill_round(Rect::new(0.0, 0.0, m.bar_w, BAR_H), RADIUS, HINT_BG);
+    renderer.fill_round(Rect::new(0.0, 0.0, m.bar_w, BAR_H), RADIUS, p.bg);
     renderer.stroke_round(
         Rect::new(0.0, 0.0, m.bar_w, BAR_H).inset(0.5),
         (RADIUS - 0.5).max(0.0),
         1.0,
-        RING,
+        p.border,
     );
 
     let mut x = PAD;
@@ -1910,7 +1903,7 @@ fn draw_ready(
         "mic",
         Rect::new(x, mid - ICON / 2.0, ICON, ICON),
         ICON,
-        DIM.mix(TEXT, anim.mic_t),
+        p.muted.mix(p.text, anim.mic_t),
     );
     x += ICON + GAP_ICON;
     draw_label(
@@ -1919,7 +1912,7 @@ fn draw_ready(
         &label_font(),
         x,
         mid,
-        DIM.mix(LABEL, anim.mic_t),
+        p.muted.mix(p.text, anim.mic_t),
     );
     x += m.mic_label_w + GAP_LABEL;
     let mic_sel = snap_rect(Rect::new(x, mid - SELECT_H / 2.0, m.select_w, SELECT_H), scale);
@@ -1953,7 +1946,7 @@ fn draw_ready(
         "volume-2",
         Rect::new(x, mid - ICON / 2.0, ICON, ICON),
         ICON,
-        DIM.mix(TEXT, anim.audio_t),
+        p.muted.mix(p.text, anim.audio_t),
     );
     x += ICON + GAP_ICON;
     draw_label(
@@ -1962,7 +1955,7 @@ fn draw_ready(
         &label_font(),
         x,
         mid,
-        DIM.mix(LABEL, anim.audio_t),
+        p.muted.mix(p.text, anim.audio_t),
     );
     x += m.audio_label_w + GAP_LABEL;
     let audio_sel = snap_rect(Rect::new(x, mid - SELECT_H / 2.0, m.select_w, SELECT_H), scale);
@@ -1989,7 +1982,7 @@ fn draw_ready(
         "monitor",
         Rect::new(x, mid - ICON / 2.0, ICON, ICON),
         ICON,
-        TEXT,
+        p.muted,
     );
     x += ICON + GAP_ICON;
     let res_sel = snap_rect(
@@ -2015,7 +2008,7 @@ fn draw_ready(
         "clock",
         Rect::new(x, mid - ICON / 2.0, ICON, ICON),
         ICON,
-        TEXT,
+        p.muted,
     );
     x += ICON + GAP_ICON;
     let fps_sel = snap_rect(
@@ -2043,12 +2036,12 @@ fn draw_ready(
     } else {
         0.0
     };
-    renderer.fill_round(start_rect, 16.0, accent.mix(accent_hover, start_hover));
+    renderer.fill_round(start_rect, 16.0, p.accent.mix(p.accent_hover, start_hover));
     renderer.icon(
         "play",
         Rect::new(start_rect.left + 12.0, mid - 6.5, 13.0, 13.0),
         13.0,
-        on_accent,
+        p.on_accent,
     );
     draw_label(
         renderer,
@@ -2056,7 +2049,7 @@ fn draw_ready(
         &bold_font(),
         start_rect.left + 12.0 + 13.0 + 5.0,
         mid,
-        on_accent,
+        p.on_accent,
     );
     hits.push((ReadyHit::Start, start_rect));
     x = start_rect.right + GAP_CHIP;
@@ -2074,7 +2067,7 @@ fn draw_ready(
     } else {
         0.0
     };
-    let cancel_color = LABEL.mix(TEXT, cancel_hover);
+    let cancel_color = p.muted.mix(p.text, cancel_hover);
     let cancel_w = draw_label(
         renderer,
         &i18n::t("record_bar.cancel"),
@@ -2116,12 +2109,12 @@ fn draw_ready(
         let left = anchor_left.clamp(8.0, (m.bar_w - popup_w - 8.0).max(8.0));
         let top = BAR_H + POPUP_GAP + (1.0 - popup_t) * 6.0;
         let card = snap_rect(Rect::new(left, top, popup_w, popup_h), scale);
-        renderer.fill_round(card, 12.0, tint(HINT_BG));
+        renderer.fill_round(card, 12.0, tint(p.bg));
         renderer.stroke_round(
             card.inset(0.5),
             (12.0_f32 - 0.5).max(0.0),
             1.0,
-            tint(RING),
+            tint(p.border),
         );
 
         let font = selector_font();
@@ -2137,25 +2130,37 @@ fn draw_ready(
                 scale,
             );
             if hover == Some(ReadyHit::PopupRow(index)) {
-                let hover_amt = anim.hover_t.clamp(0.0, 1.0);
+                let hover_amt = anim.hover_t.clamp(0.0, 1.0).max(0.6);
                 renderer.fill_round(
                     row,
                     8.0,
-                    tint(KEY_BG).alpha(popup_t * hover_amt * 0.9),
+                    p.bg.mix(p.hover, hover_amt).alpha(popup_t),
                 );
             }
             let label = fit_text(renderer, &entry.label, &font, label_max);
             let (w, h) = renderer.measure(&label, &font, 10_000.0);
+            let row_font = if entry.selected {
+                font.clone().bold()
+            } else {
+                font.clone()
+            };
+            let row_color = if entry.selected {
+                p.text
+            } else if hover == Some(ReadyHit::PopupRow(index)) {
+                p.muted.mix(p.text, 0.55)
+            } else {
+                p.muted
+            };
             renderer.text(
                 &label,
-                font.clone(),
+                row_font,
                 Rect::new(
                     row.left + 10.0,
                     row.top + (row.height() - h) / 2.0,
                     w + 1.0,
                     h + 1.0,
                 ),
-                tint(TEXT),
+                tint(row_color),
             );
             if entry.selected {
                 renderer.icon(
@@ -2167,7 +2172,7 @@ fn draw_ready(
                         14.0,
                     ),
                     14.0,
-                    tint(accent),
+                    tint(p.accent),
                 );
             }
             hits.push((ReadyHit::PopupRow(index), row));
@@ -2186,25 +2191,26 @@ fn draw_recording(
     hover_t: f32,
 ) {
     let mid = BAR_H / 2.0;
+    let p = bar_palette();
     renderer.begin();
     renderer.clear(Rgba::transparent());
-    renderer.fill_round(Rect::new(0.0, 0.0, REC_W, BAR_H), RADIUS, HINT_BG);
+    renderer.fill_round(Rect::new(0.0, 0.0, REC_W, BAR_H), RADIUS, p.bg);
     renderer.stroke_round(
         Rect::new(0.0, 0.0, REC_W, BAR_H).inset(0.5),
         (RADIUS - 0.5).max(0.0),
         1.0,
-        RING,
+        p.border,
     );
 
-    renderer.fill_round(Rect::new(18.0, mid - 5.0, 10.0, 10.0), 5.0, REC_DOT);
+    renderer.fill_round(Rect::new(16.0, mid - 5.0, 10.0, 10.0), 5.0, REC_DOT);
     let timer = format_duration(recording.started.elapsed().as_secs());
     draw_label(
         renderer,
         &timer,
         &Font::new(TEXT_FAMILY, 13.0).bold(),
-        38.0,
+        34.0,
         mid,
-        TEXT,
+        p.text,
     );
 
     let stop_hover_amt = if stop_hover {
@@ -2212,28 +2218,24 @@ fn draw_recording(
     } else {
         0.0
     };
-    let (accent, accent_hover, on_accent) = accent_colors();
     let stop_color = if stop_pressed {
-        accent
+        p.accent
     } else {
-        accent.mix(accent_hover, stop_hover_amt)
+        p.accent.mix(p.accent_hover, stop_hover_amt)
     };
-    renderer.fill_round(STOP_RECT_DIPS, 15.0, stop_color);
+    renderer.fill_round(STOP_RECT_DIPS, STOP_RECT_DIPS.height() / 2.0, stop_color);
     renderer.icon(
         "square",
-        Rect::new(STOP_RECT_DIPS.left + 12.0, mid - 5.5, 11.0, 11.0),
-        11.0,
-        on_accent,
+        Rect::new(
+            STOP_RECT_DIPS.left + (STOP_RECT_DIPS.width() - 12.0) / 2.0,
+            mid - 6.0,
+            12.0,
+            12.0,
+        ),
+        12.0,
+        p.on_accent,
     );
-    draw_label(
-        renderer,
-        &i18n::t("recording.stop"),
-        &bold_font(),
-        STOP_RECT_DIPS.left + 29.0,
-        mid,
-        on_accent,
-    );
-    draw_key_chip(renderer, Rect::new(190.0, 11.0, 30.0, CHIP_H), "F9");
+    draw_key_chip(renderer, Rect::new(122.0, mid - CHIP_H / 2.0, 32.0, CHIP_H), "F9");
     renderer.end();
 }
 
