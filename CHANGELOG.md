@@ -5,6 +5,19 @@ All notable changes to clipo are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Fixed
+
+- **Desktop Duplication fallback.** When Windows Graphics Capture cannot
+  create its monitor item (for example on some Windows 10 22H2 systems),
+  recording now tries DXGI Desktop Duplication for the zero-copy GPU path
+  before using CPU GDI frames. A one-time GDI blit seeds the first GPU frame
+  when the desktop is static, then changes arrive from Desktop Duplication.
+  Screenshots also try Desktop Duplication before GDI when the cursor is not
+  requested. Recordings that include the mouse cursor stay on the GDI
+  fallback because duplicated desktop images have no pointer.
+
 ## [0.5.3] - 2026-12-23
 
 ### Changed

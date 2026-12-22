@@ -60,8 +60,11 @@ windows.
   `Pictures\clipo` and recordings to `Videos\clipo`.
 - Capture uses Windows Graphics Capture + Direct3D 11 (`src\capture.rs`);
   frames are stitched for multi-monitor screenshots. If WGC cannot start
-  (older Windows 10, VMs, some remote sessions), it falls back to a GDI screen
-  blit for screenshots and recording frames.
+  (older Windows 10, VMs, some remote sessions), recording tries DXGI Desktop
+  Duplication for the GPU path and screenshots try it when the cursor is off,
+  then a GDI screen blit is used for screenshots and CPU recording frames.
+  Desktop Duplication has no pointer, so recordings that include the cursor
+  stay on GDI.
 - Screen recording (`src\record.rs`, `src\audio.rs`) records the full monitor
   under the cursor to an H.264 + AAC MP4. `F9` opens a live dim veil and a bar
   with microphone/system audio devices, output resolution and frame rate;

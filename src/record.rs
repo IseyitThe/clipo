@@ -46,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 use crate::audio::{self, DeviceList, Source, CHANNELS, SAMPLE_RATE};
-use crate::capture::{CaptureStream, MonitorStream};
+use crate::capture::CaptureStream;
 use crate::monitor::{self, Monitor};
 use crate::panel::render::{Font, Rect, Renderer};
 use crate::panel::ui::TEXT_FAMILY;
@@ -2833,9 +2833,11 @@ fn run_recording_gpu(
     stop: &Arc<AtomicBool>,
 ) -> Result<RecInfo, AttemptErr> {
     let hmon = windows::Win32::Graphics::Gdi::HMONITOR(hmon as *mut core::ffi::c_void);
-    let mut stream = MonitorStream::open_hmon(hmon, include_cursor).map_err(|_| {
-        crate::controller::trace("record: wgc capture unavailable, trying fallback");
-        AttemptErr::Fallback("Could not open Windows Graphics Capture".to_string())
+    let mut stream = CaptureStream::open_gpu_hmon(hmon, include_cursor).map_err(|_| {
+        crate::controller::trace("record: gpu capture unavailable, trying fallback");
+        AttemptErr::Fallback(
+            "Could not open Windows Graphics Capture or DXGI Desktop Duplication".to_string(),
+        )
     })?;
     let (width, height) = stream.dimensions();
     if width == 0 || height == 0 {
