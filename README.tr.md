@@ -132,11 +132,12 @@ Kurulum dosyası kendini `uninstall.exe` kaldırma programı olarak kopyalar. Uy
 <details>
 <summary><b>Teknik notlar ve lisanslar</b></summary>
 
-- **Yakalama:** Windows Graphics Capture + Direct3D 11; çoklu monitör kırpmaları için tek masaüstü karesine birleştirilir.
-- **Kayıt:** İmlecin altındaki monitörün tamamı H.264 + AAC MP4 olarak kaydedilir. `F9` üzerindeki canlı karartma ve üst çubuk yakalamaya dahil edilmez; kenarlıksız yakalamayı destekleyen Windows 11 sürümlerinde sistemin yakalama kenarlığı da kapatılır. Kareler Media Foundation üzerinden GPU'da kalır, CPU karelerinde donanım dönüşümü ve yazılım kodlama yedekleri vardır. WASAPI mikrofon ve sistem sesi geri döngüsü tek bir 48 kHz stereo AAC parçasında birleştirilir.
+- **Yakalama:** Windows Graphics Capture + Direct3D 11; çoklu monitör kırpmaları için tek masaüstü karesine birleştirilir. Windows Graphics Capture başlatılamazsa yedek olarak GDI ekran kopyası kullanılır.
+- **Kayıt:** İmlecin altındaki monitörün tamamı H.264 + AAC MP4 olarak kaydedilir. `F9` üzerindeki canlı karartma ve üst çubuk yakalamaya dahil edilmez; kenarlıksız yakalamayı destekleyen Windows 11 sürümlerinde sistemin yakalama kenarlığı da kapatılır. Kareler Media Foundation üzerinden GPU'da kalır, CPU karelerinde donanım dönüşümü ve yazılım kodlama yedekleri vardır. Windows Graphics Capture başlatılamazsa kayıt, aynı CPU kodlama yedekleriyle GDI karelerine geçer. WASAPI mikrofon ve sistem sesi geri döngüsü tek bir 48 kHz stereo AAC parçasında birleştirilir.
 - **Hızlı düzenleyici:** Ekran dışı arka tampon üzerinde Win32 + GDI, piksel başına kenar yumuşatmalı çizimler.
 - **Panel ve kayıt çubuğu:** Piksel başına alfalı, katmanlı pencerede Direct2D; DirectWrite metinleri için paketlenmiş Outfit ve dil menüsü için küçük bir Twemoji bayrak alt kümesi.
 - **Kurulum ve güncellemeler:** Kullanıcı başına kuran ve kendini kaldırma programı olarak kopyalayan ayrı, küçük bir Rust exe'sidir. WinHTTP, başlangıçta ve 6 saatte bir GitHub Releases'i denetler; kurulu kopyalar kaldırma programını ve Uygulamalar ve özelliklerdeki sürümü de günceller.
+- **Tanılama:** sürüm derlemesi, uygulama sürümü, işletim sistemi, CPU, bellek, GPU ve ekran bilgileriyle başlayan zaman damgalı bir günlüğü `%TEMP%\clipo-trace.log` dosyasına yazar.
 
 Paketlenmiş üçüncü taraf varlıklar:
 

@@ -5,6 +5,29 @@ All notable changes to clipo are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Changed
+
+- **Clearer trace log.** `%TEMP%\clipo-trace.log` starts each launch with a tidy
+  header showing the app version, OS edition/build/architecture, CPU model and
+  logical count, total memory, GPU adapters, displays with DPI/work area, and
+  remote/elevated session flags. Log lines carry timestamps, worker writes are
+  serialized, and noisy tray/command duplicates are gone. The log rotates to
+  `clipo-trace.prev.log` when it grows past ~900 KB. Windows Graphics Capture
+  failures now log the exact failing step (device setup, `CreateForMonitor`,
+  item size, frame pool, capture session, `StartCapture`, first frame, or
+  staging copy) before the fallback message.
+
+### Fixed
+
+- **Capture fallback.** When Windows Graphics Capture cannot start (for example
+  on older Windows 10 builds, virtual machines or some remote sessions),
+  full-screen/area screenshots and recordings fall back to a GDI screen blit
+  instead of failing with the capture error toast. Recording bar/veil
+  exclusion also retries without the layered style when Windows rejects it
+  with `ERROR_NOT_ENOUGH_MEMORY`.
+
 ## [0.5.2] - 2026-12-22
 
 ### Fixed

@@ -65,17 +65,7 @@ pub fn run() -> Result<()> {
             return Ok(());
         }
 
-        trace("startup: mutex acquired");
-        let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let screen_h = GetSystemMetrics(SM_CYSCREEN);
-        let dpi = windows::Win32::UI::HiDpi::GetDpiForSystem();
-        trace(&format!("screen {screen_w}x{screen_h} dpi {dpi}"));
-        if let Some(monitor) = crate::monitor::primary() {
-            trace(&format!(
-                "monitor dpi {} rect {:?} work {:?}",
-                monitor.dpi, monitor.rect, monitor.work
-            ));
-        }
+        crate::diagnostics::start_session();
         let hinstance = GetModuleHandleW(None)?;
 
         let wc = WNDCLASSW {
@@ -159,7 +149,6 @@ pub fn run() -> Result<()> {
                 continue;
             }
             if msg.hwnd == hwnd && tray.handle(msg.message, msg.lParam) {
-                trace(&format!("tray msg 0x{:X} lparam 0x{:X}", msg.message, msg.lParam.0));
                 continue;
             }
             match msg.message {
@@ -172,24 +161,30 @@ pub fn run() -> Result<()> {
                         dispatch(command);
                     }
                 }
-                WM_CLIPO => {
-                    trace(&format!("cmd {}", msg.wParam.0));
-                    match Command::from_wparam(msg.wParam.0) {
-                        Some(Command::ShowTrayMenu) => tray.show_menu(),
-                        Some(Command::DisableHotkeys) => hotkeys.unregister_all(hwnd),
-                        Some(Command::EnableHotkeys) => {
-                            let settings = state::with(|s| s.settings.clone());
-                            hotkeys = Hotkeys::register(hwnd, &bindings_for(&settings));
-                        }
-                        Some(Command::ReloadHotkeys) => {
-                            hotkeys.unregister_all(hwnd);
-                            let settings = state::with(|s| s.settings.clone());
-                            hotkeys = Hotkeys::register(hwnd, &bindings_for(&settings));
-                        }
-                        Some(command) => dispatch(command),
-                        None => {}
+                WM_CLIPO => match Command::from_wparam(msg.wParam.0) {
+                    Some(Command::ShowTrayMenu) => {
+                        trace("command: ShowTrayMenu");
+                        tray.show_menu();
                     }
-                }                _ => {
+                    Some(Command::DisableHotkeys) => {
+                        trace("command: DisableHotkeys");
+                        hotkeys.unregister_all(hwnd);
+                    }
+                    Some(Command::EnableHotkeys) => {
+                        trace("command: EnableHotkeys");
+                        let settings = state::with(|s| s.settings.clone());
+                        hotkeys = Hotkeys::register(hwnd, &bindings_for(&settings));
+                    }
+                    Some(Command::ReloadHotkeys) => {
+                        trace("command: ReloadHotkeys");
+                        hotkeys.unregister_all(hwnd);
+                        let settings = state::with(|s| s.settings.clone());
+                        hotkeys = Hotkeys::register(hwnd, &bindings_for(&settings));
+                    }
+                    Some(command) => dispatch(command),
+                    None => trace(&format!("command: unknown {}", msg.wParam.0)),
+                },
+                _ => {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -215,19 +210,11 @@ fn bindings_for(settings: &storage::Settings) -> Vec<(String, Command)> {
 }
 
 pub(crate) fn trace(msg: &str) {
-    use std::io::Write;
-    let path = std::env::temp_dir().join("clipo-trace.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = writeln!(file, "{msg}");
-    }
+    crate::diagnostics::log(msg);
 }
 
 fn dispatch(command: Command) {
-    trace(&format!("dispatch {command:?}"));
+    trace(&format!("command: {command:?}"));
     match command {
         Command::CaptureArea => {
             panel::hide();
@@ -288,9 +275,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // The shell may SendMessage this straight to the window, which
                 // never reaches the GetMessage loop, so handle it here.
                 let event = (lparam.0 as u32) & 0xFFFF;
-                if event != 0x200 {
-                    trace(&format!("tray event 0x{event:X}"));
-                }
                 match event {
                     // Version 4 sends NIN_SELECT *and* WM_LBUTTONUP for one
                     // click; acting on both would open and close instantly.

@@ -6,6 +6,7 @@ mod autostart;
 mod capture;
 mod clipboard;
 mod controller;
+mod diagnostics;
 mod encode;
 mod files;
 mod flow;

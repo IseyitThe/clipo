@@ -17,8 +17,16 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Gdi::{
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ,
+    HMONITOR, MONITORINFO, ReleaseDC, SRCCOPY, SelectObject,
+};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoGetActivationFactory, RoInitialize};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, HICON, ICONINFO,
+};
 use windows::core::{HSTRING, Interface, Result};
 
 use crate::monitor::{Monitor, RectI};
@@ -47,6 +55,14 @@ thread_local! {
     static CTX: std::cell::RefCell<Option<Ctx>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Run one Windows Graphics Capture step and trace which one failed.
+fn wgc_step<T>(step: &str, result: Result<T>) -> Result<T> {
+    if let Err(error) = &result {
+        crate::controller::trace(&format!("capture: wgc {step} failed: {error:?}"));
+    }
+    result
+}
+
 fn create_ctx() -> Result<Ctx> {
     unsafe {
         let _ = RoInitialize(RO_INIT_MULTITHREADED);
@@ -54,7 +70,7 @@ fn create_ctx() -> Result<Ctx> {
     let mut device: Option<ID3D11Device> = None;
     let mut context: Option<ID3D11DeviceContext> = None;
     let mut level = windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
-    unsafe {
+    let created: Result<()> = unsafe {
         D3D11CreateDevice(
             None,
             windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE,
@@ -65,8 +81,9 @@ fn create_ctx() -> Result<Ctx> {
             Some(&mut device),
             Some(&mut level),
             Some(&mut context),
-        )?
+        )
     };
+    wgc_step("D3D11CreateDevice(HARDWARE, VIDEO_SUPPORT)", created)?;
     let device = device.expect("d3d11 device");
     let context = context.expect("d3d11 context");
     // The same device feeds the Media Foundation sink writer; video support
@@ -77,17 +94,25 @@ fn create_ctx() -> Result<Ctx> {
         }
     }
 
-    let dxgi_device: IDXGIDevice = device.cast()?;
-    let inspectable = unsafe {
-        windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice(&dxgi_device)?
-    };
-    let rt_device: IDirect3DDevice = inspectable.cast()?;
+    let dxgi_device: IDXGIDevice = wgc_step("DXGI device", device.cast())?;
+    let inspectable = wgc_step(
+        "CreateDirect3D11DeviceFromDXGIDevice",
+        unsafe {
+            windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice(
+                &dxgi_device,
+            )
+        },
+    )?;
+    let rt_device: IDirect3DDevice = wgc_step("WinRT Direct3D device cast", inspectable.cast())?;
 
-    let interop: IGraphicsCaptureItemInterop = unsafe {
-        RoGetActivationFactory(&HSTRING::from(
-            "Windows.Graphics.Capture.GraphicsCaptureItem",
-        ))?
-    };
+    let interop: IGraphicsCaptureItemInterop = wgc_step(
+        "GraphicsCaptureItem activation factory",
+        unsafe {
+            RoGetActivationFactory(&HSTRING::from(
+                "Windows.Graphics.Capture.GraphicsCaptureItem",
+            ))
+        },
+    )?;
 
     Ok(Ctx {
         device,
@@ -115,43 +140,81 @@ fn with_ctx<T>(f: impl FnOnce(&Ctx) -> Result<T>) -> Result<T> {
 }
 
 /// Capture a single monitor at its native resolution.
+///
+/// Windows Graphics Capture is tried first. If it cannot start (for example
+/// on a VM, remote session or old GPU driver that returns E_FAIL), fall back
+/// to a plain GDI screen blit so screenshots still work.
 pub fn capture_monitor(monitor: &Monitor, include_cursor: bool) -> Result<Frame> {
-    with_ctx(|ctx| unsafe {
-        let item: GraphicsCaptureItem = ctx.interop.CreateForMonitor(monitor.hmon)?;
-        let size = item.Size()?;
+    match capture_monitor_wgc(monitor, include_cursor) {
+        Ok(frame) => Ok(frame),
+        Err(_) => {
+            crate::controller::trace("capture: wgc monitor capture failed, falling back to gdi");
+            let mut stream = GdiStream::open_rect(monitor.rect, include_cursor)?;
+            let mut bgra = Vec::new();
+            stream.grab(&mut bgra)?;
+            let (width, height) = stream.dimensions();
+            Ok(Frame {
+                width,
+                height,
+                bgra,
+            })
+        }
+    }
+}
 
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-            &ctx.rt_device,
-            DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
-            size,
+fn capture_monitor_wgc(monitor: &Monitor, include_cursor: bool) -> Result<Frame> {
+    with_ctx(|ctx| unsafe {
+        let item: GraphicsCaptureItem = wgc_step(
+            "CreateForMonitor",
+            ctx.interop.CreateForMonitor(monitor.hmon),
         )?;
-        let session = pool.CreateCaptureSession(&item)?;
+        let size = wgc_step("GraphicsCaptureItem.Size", item.Size())?;
+
+        let pool = wgc_step(
+            "frame pool CreateFreeThreaded",
+            Direct3D11CaptureFramePool::CreateFreeThreaded(
+                &ctx.rt_device,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                size,
+            ),
+        )?;
+        let session = wgc_step(
+            "CreateCaptureSession",
+            pool.CreateCaptureSession(&item),
+        )?;
         let _ = session.SetIsCursorCaptureEnabled(include_cursor);
         prefer_borderless(&session);
-        session.StartCapture()?;
+        wgc_step("StartCapture", session.StartCapture())?;
 
         let deadline = Instant::now() + Duration::from_millis(750);
+        let mut last_error = None;
         let frame = loop {
             match pool.TryGetNextFrame() {
                 Ok(frame) => break frame,
-                Err(_) => {
+                Err(error) => {
                     if Instant::now() > deadline {
+                        let error = last_error.unwrap_or(error);
+                        crate::controller::trace(&format!(
+                            "capture: wgc first frame failed (no frame in 750 ms): {error:?}"
+                        ));
                         let _ = session.Close();
                         let _ = pool.Close();
-                        return Err(windows::core::Error::from_thread());
+                        return Err(error);
                     }
+                    last_error = Some(error);
                     std::thread::sleep(Duration::from_millis(2));
                 }
             }
         };
 
-        let surface = frame.Surface()?;
+        let surface = wgc_step("first frame Surface", frame.Surface())?;
         // The WinRT surface is not a plain ID3D11Texture2D: the DXGI access
         // interface is the supported route.
         let access: windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess =
-            surface.cast()?;
-        let texture: ID3D11Texture2D = access.GetInterface()?;
+            wgc_step("first frame DXGI access", surface.cast())?;
+        let texture: ID3D11Texture2D =
+            wgc_step("first frame texture", access.GetInterface())?;
 
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         texture.GetDesc(&mut desc);
@@ -166,13 +229,19 @@ pub fn capture_monitor(monitor: &Monitor, include_cursor: bool) -> Result<Frame>
         desc.ArraySize = 1;
 
         let mut staging: Option<ID3D11Texture2D> = None;
-        ctx.device.CreateTexture2D(&desc, None, Some(&mut staging))?;
+        wgc_step(
+            "first frame staging texture",
+            ctx.device.CreateTexture2D(&desc, None, Some(&mut staging)),
+        )?;
         let staging = staging.expect("staging texture");
         ctx.context.CopyResource(&staging, &texture);
 
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        ctx.context
-            .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        wgc_step(
+            "first frame staging map",
+            ctx.context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)),
+        )?;
 
         let row_bytes = width as usize * 4;
         let mut bgra = Vec::with_capacity(row_bytes * height as usize);
@@ -196,6 +265,218 @@ pub fn capture_monitor(monitor: &Monitor, include_cursor: bool) -> Result<Frame>
     })
 }
 
+/// GDI screen blit fallback for one monitor. It is slower and cannot see
+/// hardware-protected content, but works on machines where Windows Graphics
+/// Capture refuses to start.
+pub struct GdiStream {
+    screen: HDC,
+    mem: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    origin: (i32, i32),
+    width: u32,
+    height: u32,
+    include_cursor: bool,
+}
+
+impl GdiStream {
+    pub fn open_hmon(hmon: HMONITOR, include_cursor: bool) -> Result<Self> {
+        unsafe {
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(hmon, &mut info).as_bool() {
+                return Err(windows::core::Error::from_thread());
+            }
+            let width = info.rcMonitor.right - info.rcMonitor.left;
+            let height = info.rcMonitor.bottom - info.rcMonitor.top;
+            Self::open_rect(
+                RectI::new(info.rcMonitor.left, info.rcMonitor.top, width, height),
+                include_cursor,
+            )
+        }
+    }
+
+    pub fn open_rect(rect: RectI, include_cursor: bool) -> Result<Self> {
+        if rect.w <= 0 || rect.h <= 0 {
+            return Err(windows::Win32::Foundation::E_FAIL.into());
+        }
+        unsafe {
+            let screen = GetDC(None);
+            if screen.is_invalid() {
+                return Err(windows::core::Error::from_thread());
+            }
+            let mem = CreateCompatibleDC(Some(screen));
+            if mem.is_invalid() {
+                let _ = ReleaseDC(None, screen);
+                return Err(windows::core::Error::from_thread());
+            }
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: rect.w,
+                    biHeight: -rect.h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+            let bitmap = match CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(bitmap) => bitmap,
+                Err(error) => {
+                    let _ = DeleteDC(mem);
+                    let _ = ReleaseDC(None, screen);
+                    return Err(error);
+                }
+            };
+            if bits.is_null() {
+                let _ = DeleteObject(bitmap.into());
+                let _ = DeleteDC(mem);
+                let _ = ReleaseDC(None, screen);
+                return Err(windows::Win32::Foundation::E_FAIL.into());
+            }
+            let old = SelectObject(mem, bitmap.into());
+            Ok(Self {
+                screen,
+                mem,
+                bitmap,
+                old,
+                bits: bits as *mut u8,
+                origin: (rect.x, rect.y),
+                width: rect.w as u32,
+                height: rect.h as u32,
+                include_cursor,
+            })
+        }
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Blit the monitor into `bgra` (top-down, opaque BGRA).
+    pub fn grab(&mut self, bgra: &mut Vec<u8>) -> Result<Option<(u32, u32)>> {
+        unsafe {
+            BitBlt(
+                self.mem,
+                0,
+                0,
+                self.width as i32,
+                self.height as i32,
+                Some(self.screen),
+                self.origin.0,
+                self.origin.1,
+                SRCCOPY | CAPTUREBLT,
+            )?;
+            if self.include_cursor {
+                self.draw_cursor();
+            }
+            let len = self.width as usize * self.height as usize * 4;
+            let slice = std::slice::from_raw_parts(self.bits, len);
+            bgra.clear();
+            bgra.extend_from_slice(slice);
+            // GDI leaves the alpha byte zero; clipo frames are opaque.
+            for px in bgra.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        }
+        Ok(Some((self.width, self.height)))
+    }
+
+    unsafe fn draw_cursor(&self) {
+        unsafe {
+            let mut ci = CURSORINFO {
+                cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetCursorInfo(&mut ci).is_err()
+                || (ci.flags.0 & CURSOR_SHOWING.0) == 0
+                || ci.hCursor.is_invalid()
+            {
+                return;
+            }
+            let mut icon = ICONINFO::default();
+            if GetIconInfo(ci.hCursor.into(), &mut icon).is_err() {
+                return;
+            }
+            let x = ci.ptScreenPos.x - self.origin.0 - icon.xHotspot as i32;
+            let y = ci.ptScreenPos.y - self.origin.1 - icon.yHotspot as i32;
+            let _ = DrawIconEx(
+                self.mem,
+                x,
+                y,
+                HICON(ci.hCursor.0),
+                0,
+                0,
+                0,
+                None,
+                DI_NORMAL,
+            );
+            if !icon.hbmMask.is_invalid() {
+                let _ = DeleteObject(icon.hbmMask.into());
+            }
+            if !icon.hbmColor.is_invalid() {
+                let _ = DeleteObject(icon.hbmColor.into());
+            }
+        }
+    }
+}
+
+impl Drop for GdiStream {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SelectObject(self.mem, self.old);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.mem);
+            let _ = ReleaseDC(None, self.screen);
+        }
+    }
+}
+
+/// One live monitor stream for recording: Windows Graphics Capture when
+/// available, otherwise the GDI blit fallback.
+pub enum CaptureStream {
+    Wgc(MonitorStream),
+    Gdi(GdiStream),
+}
+
+impl CaptureStream {
+    pub fn open_hmon(hmon: HMONITOR, include_cursor: bool) -> Result<Self> {
+        match MonitorStream::open_hmon(hmon, include_cursor) {
+            Ok(stream) => Ok(Self::Wgc(stream)),
+            Err(_) => {
+                crate::controller::trace(
+                    "capture: wgc stream unavailable, falling back to gdi",
+                );
+                match GdiStream::open_hmon(hmon, include_cursor) {
+                    Ok(stream) => {
+                        crate::controller::trace("capture: using gdi recording stream");
+                        Ok(Self::Gdi(stream))
+                    }
+                    Err(gdi_error) => {
+                        crate::controller::trace(&format!(
+                            "capture: gdi stream failed: {gdi_error:?}"
+                        ));
+                        Err(gdi_error)
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn grab(&mut self, bgra: &mut Vec<u8>) -> Result<Option<(u32, u32)>> {
+        match self {
+            Self::Wgc(stream) => stream.grab(bgra),
+            Self::Gdi(stream) => stream.grab(bgra),
+        }
+    }
+}
+
 /// A live capture session for one monitor, used while recording.
 ///
 /// The session and frame pool stay open between frames, so no new Windows
@@ -216,18 +497,23 @@ impl MonitorStream {
         include_cursor: bool,
     ) -> Result<Self> {
         with_ctx(|ctx| unsafe {
-            let item: GraphicsCaptureItem = ctx.interop.CreateForMonitor(hmon)?;
-            let size = item.Size()?;
-            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-                &ctx.rt_device,
-                DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                2,
-                size,
+            let item: GraphicsCaptureItem =
+                wgc_step("CreateForMonitor", ctx.interop.CreateForMonitor(hmon))?;
+            let size = wgc_step("GraphicsCaptureItem.Size", item.Size())?;
+            let pool = wgc_step(
+                "frame pool CreateFreeThreaded",
+                Direct3D11CaptureFramePool::CreateFreeThreaded(
+                    &ctx.rt_device,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    2,
+                    size,
+                ),
             )?;
-            let session = pool.CreateCaptureSession(&item)?;
+            let session =
+                wgc_step("CreateCaptureSession", pool.CreateCaptureSession(&item))?;
             let _ = session.SetIsCursorCaptureEnabled(include_cursor);
             prefer_borderless(&session);
-            session.StartCapture()?;
+            wgc_step("StartCapture", session.StartCapture())?;
             Ok(Self {
                 _item: item,
                 pool,

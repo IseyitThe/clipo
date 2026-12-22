@@ -46,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 use crate::audio::{self, DeviceList, Source, CHANNELS, SAMPLE_RATE};
-use crate::capture::MonitorStream;
+use crate::capture::{CaptureStream, MonitorStream};
 use crate::monitor::{self, Monitor};
 use crate::panel::render::{Font, Rect, Renderer};
 use crate::panel::ui::TEXT_FAMILY;
@@ -575,7 +575,6 @@ fn refresh_ready_window(show: bool) {
             SWP_NOACTIVATE
         };
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, px_w, px_h, flags);
-        bar_affinity(hwnd);
         if show {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
@@ -1197,8 +1196,32 @@ fn ensure_bar() -> Option<HWND> {
 /// Keep the floating bar out of the recording. Needs Windows 10 2004 or later;
 /// on older builds the call fails and the bar simply stays visible in frames.
 fn bar_affinity(hwnd: HWND) {
-    if let Err(error) = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) } {
+    if let Err(error) = exclude_from_capture(hwnd) {
         crate::controller::trace(&format!("record: display affinity failed: {error:?}"));
+    }
+}
+
+/// Apply WDA_EXCLUDEFROMCAPTURE. On some Windows configurations (notably
+/// layered windows on headless VMs) the call fails with
+/// ERROR_NOT_ENOUGH_MEMORY even for plain layered windows; briefly clearing
+/// WS_EX_LAYERED lets Windows accept the affinity, then the style is restored.
+fn exclude_from_capture(hwnd: HWND) -> windows::core::Result<()> {
+    unsafe {
+        match SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if error.code().0 as u32 == 0x8007_0008 {
+                    let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    if style & WS_EX_LAYERED.0 as isize != 0 {
+                        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & !(WS_EX_LAYERED.0 as isize));
+                        let retry = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+                        return retry;
+                    }
+                }
+                Err(error)
+            }
+        }
     }
 }
 
@@ -1257,6 +1280,7 @@ fn ensure_dim() -> Option<HWND> {
 fn show_dim(monitor: &Monitor) {
     let Some(hwnd) = ensure_dim() else { return };
     unsafe {
+        let _ = exclude_from_capture(hwnd);
         let _ = SetWindowPos(
             hwnd,
             Some(HWND_TOPMOST),
@@ -1266,7 +1290,6 @@ fn show_dim(monitor: &Monitor) {
             monitor.rect.h,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 140, LWA_ALPHA);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -2810,9 +2833,9 @@ fn run_recording_gpu(
     stop: &Arc<AtomicBool>,
 ) -> Result<RecInfo, AttemptErr> {
     let hmon = windows::Win32::Graphics::Gdi::HMONITOR(hmon as *mut core::ffi::c_void);
-    let mut stream = MonitorStream::open_hmon(hmon, include_cursor).map_err(|e| {
-        crate::controller::trace(&format!("record: capture open failed: {e:?}"));
-        AttemptErr::Fatal("Could not open screen capture".to_string())
+    let mut stream = MonitorStream::open_hmon(hmon, include_cursor).map_err(|_| {
+        crate::controller::trace("record: wgc capture unavailable, trying fallback");
+        AttemptErr::Fallback("Could not open Windows Graphics Capture".to_string())
     })?;
     let (width, height) = stream.dimensions();
     if width == 0 || height == 0 {
@@ -3039,7 +3062,7 @@ fn run_recording_cpu(
     hardware: bool,
 ) -> Result<RecInfo, AttemptErr> {
     let hmon = windows::Win32::Graphics::Gdi::HMONITOR(hmon as *mut core::ffi::c_void);
-    let mut stream = MonitorStream::open_hmon(hmon, include_cursor).map_err(|e| {
+    let mut stream = CaptureStream::open_hmon(hmon, include_cursor).map_err(|e| {
         crate::controller::trace(&format!("record: capture open failed: {e:?}"));
         AttemptErr::Fatal("Could not open screen capture".to_string())
     })?;

@@ -132,11 +132,12 @@ Dev helpers in `scripts\` launch the release build and capture UI screenshots in
 <details>
 <summary><b>Technical notes and credits</b></summary>
 
-- **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops.
-- **Recording:** full monitor under the cursor to H.264 + AAC MP4. The live dim veil and top bar on `F9` are excluded from the capture; the system capture border is turned off on Windows 11 builds that support borderless capture. Frames stay on the GPU through Media Foundation, with hardware CPU-frame and software fallbacks. WASAPI microphone and system loopback mix into one 48 kHz stereo AAC track.
+- **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops. If Windows Graphics Capture cannot start, a GDI screen blit is used as a fallback.
+- **Recording:** full monitor under the cursor to H.264 + AAC MP4. The live dim veil and top bar on `F9` are excluded from the capture; the system capture border is turned off on Windows 11 builds that support borderless capture. Frames stay on the GPU through Media Foundation, with hardware CPU-frame and software fallbacks. If Windows Graphics Capture cannot start, recording falls back to GDI frames with the same CPU encoding fallbacks. WASAPI microphone and system loopback mix into one 48 kHz stereo AAC track.
 - **Quick editor:** Win32 + GDI on an offscreen back buffer, with anti-aliased per-pixel strokes.
 - **Panel and recording bar:** Direct2D on a per-pixel alpha layered window; DirectWrite text with bundled Outfit and a small Twemoji flag subset for the language menu.
 - **Installer and updates:** a separate small Rust exe that installs per user and copies itself as the uninstaller. WinHTTP checks GitHub Releases at startup and every 6 hours; installed copies also refresh the uninstaller and Apps & Features version.
+- **Diagnostics:** the release build writes a timestamped trace to `%TEMP%\clipo-trace.log`, starting with the app version, OS, CPU, memory, GPU, and display details.
 
 Embedded third-party assets:
 
