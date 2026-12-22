@@ -15,14 +15,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.5.1-black?style=flat" alt="Version 0.5.1"></a>
+  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.5.2-black?style=flat" alt="Version 0.5.2"></a>
   <a href="https://github.com/alper-dev/clipo"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat" alt="Windows 10 and 11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat" alt="MIT license"></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-dea584?style=flat" alt="Built with Rust"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases/latest/download/clipo-setup-0.5.1.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.5.1-111111?style=for-the-badge" alt="Download for Windows"></a>
+  <a href="https://github.com/alper-dev/clipo/releases/latest/download/clipo-setup-0.5.2.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.5.2-111111?style=for-the-badge" alt="Download for Windows"></a>
 </p>
 
 <p align="center">
@@ -75,7 +75,7 @@
 | Move the crop | `Space` + drag | Quick editor |
 | Resize the crop | Drag the 8 handles | Quick editor |
 
-Global hotkeys can be changed in **Settings → Hotkeys**.
+Global hotkeys can be changed or cleared in **Settings → Hotkeys**; assigning a key already in use swaps the two actions.
 
 **Defaults**
 
@@ -109,7 +109,7 @@ Global hotkeys can be changed in **Settings → Hotkeys**.
 <details>
 <summary><b>Download, build and installer</b></summary>
 
-Download `clipo-setup-0.5.1.exe` from [Releases](https://github.com/alper-dev/clipo/releases). It installs per user to `%LOCALAPPDATA%\Programs\clipo`, creates a Start Menu shortcut and an Apps & Features entry. Start with Windows and launch-after-install are on by default. No admin prompt.
+Download `clipo-setup-0.5.2.exe` from [Releases](https://github.com/alper-dev/clipo/releases). It installs per user to `%LOCALAPPDATA%\Programs\clipo`, creates a Start Menu shortcut and an Apps & Features entry. Start with Windows and launch-after-install are on by default. No admin prompt.
 
 <p align="center">
   <img src="docs/screenshots/installer.png" alt="clipo installer" width="330">
@@ -133,7 +133,7 @@ Dev helpers in `scripts\` launch the release build and capture UI screenshots in
 <summary><b>Technical notes and credits</b></summary>
 
 - **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops.
-- **Recording:** full monitor under the cursor to H.264 + AAC MP4. The live dim veil and top bar on `F9` are excluded from the capture; frames stay on the GPU through Media Foundation, with hardware CPU-frame and software fallbacks. WASAPI microphone and system loopback mix into one 48 kHz stereo AAC track.
+- **Recording:** full monitor under the cursor to H.264 + AAC MP4. The live dim veil and top bar on `F9` are excluded from the capture; the system capture border is turned off on Windows 11 builds that support borderless capture. Frames stay on the GPU through Media Foundation, with hardware CPU-frame and software fallbacks. WASAPI microphone and system loopback mix into one 48 kHz stereo AAC track.
 - **Quick editor:** Win32 + GDI on an offscreen back buffer, with anti-aliased per-pixel strokes.
 - **Panel and recording bar:** Direct2D on a per-pixel alpha layered window; DirectWrite text with bundled Outfit and a small Twemoji flag subset for the language menu.
 - **Installer and updates:** a separate small Rust exe that installs per user and copies itself as the uninstaller. WinHTTP checks GitHub Releases at startup and every 6 hours; installed copies also refresh the uninstaller and Apps & Features version.

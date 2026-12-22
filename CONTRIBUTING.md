@@ -85,6 +85,10 @@ When changing UI, follow the existing interaction rules:
   receive mouse or raw input behind the dim layer; Start and Cancel restore the
   previous window. Keep the bar and dim excluded from capture and remove the
   dim before recording starts.
+- Hotkey rows record F10 and Alt+key combinations too (Windows sends them as
+  `WM_SYSKEYDOWN`). Assigning a combination already used by another action
+  swaps the two bindings; each bound row has a clear button to unassign it, and
+  duplicate saved bindings drop the later one on load.
 - Settings switches toggle on click only; sliders are press-and-drag.
 - In-progress animation timers stop when everything settles.
 

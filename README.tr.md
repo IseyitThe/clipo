@@ -15,14 +15,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.5.1-black?style=flat" alt="Sürüm 0.5.1"></a>
+  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.5.2-black?style=flat" alt="Sürüm 0.5.2"></a>
   <a href="https://github.com/alper-dev/clipo"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat" alt="Windows 10 ve 11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat" alt="MIT lisansı"></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-dea584?style=flat" alt="Rust ile geliştirildi"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases/latest/download/clipo-setup-0.5.1.exe"><img src="https://img.shields.io/badge/Windows%20i%C3%A7in%20%C4%B0ndir-v0.5.1-111111?style=for-the-badge" alt="Windows için İndir"></a>
+  <a href="https://github.com/alper-dev/clipo/releases/latest/download/clipo-setup-0.5.2.exe"><img src="https://img.shields.io/badge/Windows%20i%C3%A7in%20%C4%B0ndir-v0.5.2-111111?style=for-the-badge" alt="Windows için İndir"></a>
 </p>
 
 <p align="center">
@@ -75,7 +75,7 @@
 | Alanı taşı | `Boşluk` + sürükleyin | Hızlı düzenleyici |
 | Alanı boyutlandır | 8 tutamacı sürükleyin | Hızlı düzenleyici |
 
-Global kısayollar **Ayarlar → Kısayollar** bölümünden değiştirilebilir.
+Global kısayollar **Ayarlar → Kısayollar** bölümünden değiştirilebilir veya temizlenebilir; kullanımdaki bir tuşu atamak iki eylemin tuşlarını yer değiştirir.
 
 **Varsayılanlar**
 
@@ -109,7 +109,7 @@ Global kısayollar **Ayarlar → Kısayollar** bölümünden değiştirilebilir.
 <details>
 <summary><b>İndirme, derleme ve kurulum</b></summary>
 
-`clipo-setup-0.5.1.exe` dosyasını [Sürümler](https://github.com/alper-dev/clipo/releases) sayfasından indirin. Kullanıcı başına `%LOCALAPPDATA%\Programs\clipo` konumuna kurar, Başlat menüsü kısayolu ve Uygulamalar ve özellikler girdisi oluşturur. Windows ile başlat ve kurduktan sonra clipo'yu aç seçenekleri varsayılan olarak etkindir. Yönetici izni istemez.
+`clipo-setup-0.5.2.exe` dosyasını [Sürümler](https://github.com/alper-dev/clipo/releases) sayfasından indirin. Kullanıcı başına `%LOCALAPPDATA%\Programs\clipo` konumuna kurar, Başlat menüsü kısayolu ve Uygulamalar ve özellikler girdisi oluşturur. Windows ile başlat ve kurduktan sonra clipo'yu aç seçenekleri varsayılan olarak etkindir. Yönetici izni istemez.
 
 <p align="center">
   <img src="docs/screenshots/installer.png" alt="clipo kurulum ekranı" width="330">
@@ -133,7 +133,7 @@ Kurulum dosyası kendini `uninstall.exe` kaldırma programı olarak kopyalar. Uy
 <summary><b>Teknik notlar ve lisanslar</b></summary>
 
 - **Yakalama:** Windows Graphics Capture + Direct3D 11; çoklu monitör kırpmaları için tek masaüstü karesine birleştirilir.
-- **Kayıt:** İmlecin altındaki monitörün tamamı H.264 + AAC MP4 olarak kaydedilir. `F9` üzerindeki canlı karartma ve üst çubuk yakalamaya dahil edilmez; kareler Media Foundation üzerinden GPU'da kalır, CPU karelerinde donanım dönüşümü ve yazılım kodlama yedekleri vardır. WASAPI mikrofon ve sistem sesi geri döngüsü tek bir 48 kHz stereo AAC parçasında birleştirilir.
+- **Kayıt:** İmlecin altındaki monitörün tamamı H.264 + AAC MP4 olarak kaydedilir. `F9` üzerindeki canlı karartma ve üst çubuk yakalamaya dahil edilmez; kenarlıksız yakalamayı destekleyen Windows 11 sürümlerinde sistemin yakalama kenarlığı da kapatılır. Kareler Media Foundation üzerinden GPU'da kalır, CPU karelerinde donanım dönüşümü ve yazılım kodlama yedekleri vardır. WASAPI mikrofon ve sistem sesi geri döngüsü tek bir 48 kHz stereo AAC parçasında birleştirilir.
 - **Hızlı düzenleyici:** Ekran dışı arka tampon üzerinde Win32 + GDI, piksel başına kenar yumuşatmalı çizimler.
 - **Panel ve kayıt çubuğu:** Piksel başına alfalı, katmanlı pencerede Direct2D; DirectWrite metinleri için paketlenmiş Outfit ve dil menüsü için küçük bir Twemoji bayrak alt kümesi.
 - **Kurulum ve güncellemeler:** Kullanıcı başına kuran ve kendini kaldırma programı olarak kopyalayan ayrı, küçük bir Rust exe'sidir. WinHTTP, başlangıçta ve 6 saatte bir GitHub Releases'i denetler; kurulu kopyalar kaldırma programını ve Uygulamalar ve özelliklerdeki sürümü de günceller.
