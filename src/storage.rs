@@ -13,14 +13,6 @@ pub const CONFIG_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-pub enum ThemeMode {
-    System,
-    Dark,
-    Light,
-}
-
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
 pub enum ImageFormat {
     Png,
     Jpeg,
@@ -71,10 +63,9 @@ impl Default for HotkeyConfig {
 pub struct Settings {
     pub version: u32,
     pub language: String,
-    pub theme: ThemeMode,
-    /// Custom accent color as `#RRGGBB`; empty keeps the theme's own accent.
+    /// Custom accent color as `#RRGGBB`; empty keeps the default accent.
     pub accent: String,
-    /// Custom background top color as `#RRGGBB`; empty keeps the theme's own.
+    /// Custom background top color as `#RRGGBB`; empty keeps the default top.
     pub background: String,
     /// The welcome guide was seen once; only shown automatically on first run.
     pub welcome_seen: bool,
@@ -128,7 +119,6 @@ impl Default for Settings {
         Self {
             version: CONFIG_VERSION,
             language: "system".into(),
-            theme: ThemeMode::System,
             accent: String::new(),
             background: String::new(),
             welcome_seen: false,
@@ -376,6 +366,13 @@ mod tests {
         assert!(s.accent.is_empty());
         assert!(s.background.is_empty());
         assert!(!s.disable_snipping_tool);
+    }
+
+    #[test]
+    fn old_theme_setting_is_ignored() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"light","language":"en"}"#).unwrap();
+        assert_eq!(s.language, "en");
+        assert!(s.accent.is_empty());
     }
 
     #[test]

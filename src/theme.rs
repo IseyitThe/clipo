@@ -1,7 +1,5 @@
-//! Colour palette, one struct per theme.
-//!
-//! Warm darkroom palette: graphite surfaces, cream primary actions, one coral
-//! accent. The light theme mirrors the same roles on warm paper.
+//! Colour palette: warm graphite surfaces, cream primary actions, one coral
+//! accent. Accent and background settings override individual roles.
 
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
@@ -92,7 +90,7 @@ pub struct Palette {
     pub text: Rgba,
     pub text_muted: Rgba,
     pub text_faint: Rgba,
-    /// Cream (dark theme) or ink (light theme) filled main action.
+    /// Cream filled main action.
     pub primary: Rgba,
     pub primary_hover: Rgba,
     pub on_primary: Rgba,
@@ -103,7 +101,6 @@ pub struct Palette {
     pub danger: Rgba,
     /// Small informational highlights.
     pub info: Rgba,
-    pub is_dark: bool,
 }
 
 impl Palette {
@@ -111,11 +108,7 @@ impl Palette {
     /// readable on-accent tones from its brightness.
     pub fn with_accent(self, hex: u32) -> Self {
         let accent = Rgba::rgb(hex);
-        let hover = if self.is_dark {
-            accent.mix(Rgba::rgb(0xFFFFFF), 0.16)
-        } else {
-            accent.mix(Rgba::rgb(0x000000), 0.14)
-        };
+        let hover = accent.mix(Rgba::rgb(0xFFFFFF), 0.16);
         let luminance = 0.299 * accent.r + 0.587 * accent.g + 0.114 * accent.b;
         let on_accent = if luminance > 0.60 {
             Rgba::rgb(0x23160F)
@@ -131,45 +124,23 @@ impl Palette {
     }
 
     /// Replace the background with a top colour fading to black. Surfaces are
-    /// tinted from the top colour, and a light theme switches to dark text so
-    /// the gradient stays readable.
+    /// tinted from the top colour.
     pub fn with_background(self, hex: u32) -> Self {
         let top = Rgba::rgb(hex);
         let black = Rgba::rgb(0x000000);
         let white = Rgba::rgb(0xFFFFFF);
-        let surface = top.mix(black, 0.10);
-        let surface_hover = top.mix(white, 0.06);
-        let surface_active = top.mix(white, 0.12);
-        let base = if self.is_dark {
-            self
-        } else {
-            Self {
-                text: DARK.text,
-                text_muted: DARK.text_muted,
-                text_faint: DARK.text_faint,
-                border: DARK.border,
-                border_strong: DARK.border_strong,
-                primary: DARK.primary,
-                primary_hover: DARK.primary_hover,
-                on_primary: DARK.on_primary,
-                danger: DARK.danger,
-                info: DARK.info,
-                is_dark: true,
-                ..self
-            }
-        };
         Self {
             bg: black,
             bg_top: top,
-            surface,
-            surface_hover,
-            surface_active,
-            ..base
+            surface: top.mix(black, 0.10),
+            surface_hover: top.mix(white, 0.06),
+            surface_active: top.mix(white, 0.12),
+            ..self
         }
     }
 }
 
-pub const DARK: Palette = Palette {
+pub const BASE: Palette = Palette {
     bg: Rgba::rgb(0x14110E),
     bg_top: Rgba::rgb(0x221E18),
     surface: Rgba::rgb(0x1E1A16),
@@ -188,28 +159,4 @@ pub const DARK: Palette = Palette {
     on_accent: Rgba::rgb(0x23160F),
     danger: Rgba::rgb(0xF06A4F),
     info: Rgba::rgb(0x7FB2D9),
-    is_dark: true,
-};
-
-pub const LIGHT: Palette = Palette {
-    // Warm paper tones, so the light theme is not a cold white sheet.
-    bg: Rgba::rgb(0xF1EBE0),
-    bg_top: Rgba::rgb(0xFAF6EE),
-    surface: Rgba::rgb(0xE9E1D3),
-    surface_hover: Rgba::rgb(0xE2D8C8),
-    surface_active: Rgba::rgb(0xD9CEBC),
-    border: Rgba::rgb(0x3D2E1E).alpha(0.11),
-    border_strong: Rgba::rgb(0x3D2E1E).alpha(0.22),
-    text: Rgba::rgb(0x1F1A14),
-    text_muted: Rgba::rgb(0x6D6354),
-    text_faint: Rgba::rgb(0x958979),
-    primary: Rgba::rgb(0x1E1914),
-    primary_hover: Rgba::rgb(0x30271E),
-    on_primary: Rgba::rgb(0xFBF6ED),
-    accent: Rgba::rgb(0xC9542B),
-    accent_hover: Rgba::rgb(0xAE4321),
-    on_accent: Rgba::rgb(0xFFF8EF),
-    danger: Rgba::rgb(0xB3261E),
-    info: Rgba::rgb(0x0B6BCB),
-    is_dark: false,
 };

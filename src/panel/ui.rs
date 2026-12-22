@@ -165,12 +165,39 @@ impl<H: Copy + Eq> Ui<'_, H> {
         label: &str,
         open: bool,
     ) {
+        self.select_trigger_inner(hit, key, rect, label, open, None);
+    }
+
+    /// Language select value with an inline flag emoji before the label.
+    pub fn select_trigger_flag(
+        &mut self,
+        hit: H,
+        key: &'static str,
+        rect: Rect,
+        label: &str,
+        open: bool,
+        flag: &str,
+    ) {
+        self.select_trigger_inner(hit, key, rect, label, open, Some(flag));
+    }
+
+    fn select_trigger_inner(
+        &mut self,
+        hit: H,
+        key: &'static str,
+        rect: Rect,
+        label: &str,
+        open: bool,
+        flag: Option<&str>,
+    ) {
         let (hovered, t) = self.interact(hit, key, rect);
         let font = Font::new(TEXT_FAMILY, 12.0);
         let (w, _) = self.r.measure(label, &font, 1_000.0);
         let chev = 14.0;
         let gap = 5.0;
-        let total = w + gap + chev;
+        let flag_w = if flag.is_some() { 20.0 } else { 0.0 };
+        let flag_gap = if flag.is_some() { 6.0 } else { 0.0 };
+        let total = flag_w + flag_gap + w + gap + chev;
         let x = rect.right - total;
         let color = if open {
             self.p.text
@@ -179,16 +206,30 @@ impl<H: Copy + Eq> Ui<'_, H> {
         } else {
             self.p.text_muted.mix(self.p.text, 0.55)
         };
+        if let Some(flag) = flag {
+            self.r.text(
+                flag,
+                Font::new(crate::fonts::EMOJI_FAMILY, 14.0),
+                Rect::new(
+                    x,
+                    rect.top + (rect.height() - 16.0) / 2.0,
+                    flag_w,
+                    16.0,
+                ),
+                color,
+            );
+        }
+        let text_x = x + flag_w + flag_gap;
         self.r.text(
             label,
             font,
-            Rect::new(x, rect.top + (rect.height() - 18.0) / 2.0, w + 2.0, 18.0),
+            Rect::new(text_x, rect.top + (rect.height() - 18.0) / 2.0, w + 2.0, 18.0),
             color,
         );
         self.r.icon(
             "chevron-down",
             Rect::new(
-                x + w + gap,
+                text_x + w + gap,
                 rect.top + (rect.height() - 14.0) / 2.0,
                 chev,
                 14.0,

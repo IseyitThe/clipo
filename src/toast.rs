@@ -204,13 +204,7 @@ fn create() -> bool {
 
 fn kind_color(kind: Kind, palette: &Palette) -> Rgba {
     match kind {
-        Kind::Success => {
-            if palette.is_dark {
-                Rgba::rgb(0x3FB950)
-            } else {
-                Rgba::rgb(0x1A7F37)
-            }
-        }
+        Kind::Success => Rgba::rgb(0x3FB950),
         Kind::Error => palette.danger,
         Kind::Info => palette.info,
     }

@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::app::Command;
-use crate::storage::{BlurStyle, ImageFormat, Settings, ThemeMode};
+use crate::storage::{BlurStyle, ImageFormat, Settings};
 use crate::{autostart, files, hotkeys, i18n, state, storage, theme};
 use render::{Font, Rect, Renderer};
 use ui::{DISPLAY_FAMILY, TEXT_FAMILY, Ui};
@@ -80,6 +80,10 @@ struct HexEdit {
     fresh: bool,
 }
 
+/// Language select-menu flags (Twemoji Mozilla colour glyphs).
+const FLAG_EN: &str = "\u{1F1FA}\u{1F1F8}";
+const FLAG_TR: &str = "\u{1F1F9}\u{1F1F7}";
+
 const ACCENT_PRESETS: [&str; 8] = [
     "#F08A5D", // coral (default)
     "#E6A23C", // amber
@@ -112,7 +116,6 @@ struct CtxMenu {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Select {
     Language,
-    Theme,
     Blur,
     Format,
     Filename,
@@ -122,10 +125,9 @@ impl Select {
     fn index(self) -> usize {
         match self {
             Select::Language => 0,
-            Select::Theme => 1,
-            Select::Blur => 2,
-            Select::Format => 3,
-            Select::Filename => 4,
+            Select::Blur => 1,
+            Select::Format => 2,
+            Select::Filename => 3,
         }
     }
 }
@@ -145,7 +147,6 @@ enum Hit {
     OpenFolder,
     OpenRecordings,
     SelectLanguage,
-    SelectTheme,
     SelectBlur,
     SelectFormat,
     SelectFilename,
@@ -158,9 +159,6 @@ enum Hit {
     WelcomeDone,
     LangEn,
     LangTr,
-    ThemeSystem,
-    ThemeDark,
-    ThemeLight,
     AccentHex,
     AccentPreset(usize),
     BackgroundHex,
@@ -217,7 +215,6 @@ pub struct Panel {
     thumbs: std::collections::HashMap<String, Option<ID2D1Bitmap>>,
     logo: Option<ID2D1Bitmap>,
     logo_width: f32,
-    logo_dark: bool,
     hover: Option<Hit>,
     drag: Option<Hit>,
     /// The page being left, kept as a framebuffer copy so it can slide away
@@ -478,7 +475,6 @@ impl Panel {
             thumbs: std::collections::HashMap::new(),
             logo: None,
             logo_width: 0.0,
-            logo_dark: false,
             hover: None,
             drag: None,
             page_snapshot: None,
@@ -539,13 +535,13 @@ impl Panel {
         let mouse = self.mouse;
         let listening = self.listening;
 
-        // The wordmark is tinted per theme, so it is rebuilt when that changes.
-        if self.logo.is_none() || self.logo_dark != palette.is_dark {
+        // The wordmark is tinted with the palette text colour, so it only
+        // needs building once.
+        if self.logo.is_none() {
             let target_h = (LOGO_HEIGHT * self.scale).round() as u32;
             if let Some((bitmap, width)) = self.renderer.load_logo(LOGO, target_h, palette.text) {
                 self.logo = Some(bitmap);
                 self.logo_width = width as f32 / self.scale;
-                self.logo_dark = palette.is_dark;
             }
         }
 
@@ -629,11 +625,11 @@ impl Panel {
                         self.logo.as_ref(),
                         self.logo_width,
                     );
-                    (0.0, [None; 5])
+                    (0.0, [None; 4])
                 }
                 Page::Welcome => {
                     draw_welcome(&mut ui, root, self.logo.as_ref(), self.logo_width);
-                    (0.0, [None; 5])
+                    (0.0, [None; 4])
                 }
                 Page::Settings => draw_settings(
                     &mut ui,
@@ -747,7 +743,6 @@ impl Panel {
 fn select_for_trigger(hit: Hit) -> Option<Select> {
     match hit {
         Hit::SelectLanguage => Some(Select::Language),
-        Hit::SelectTheme => Some(Select::Theme),
         Hit::SelectBlur => Some(Select::Blur),
         Hit::SelectFormat => Some(Select::Format),
         Hit::SelectFilename => Some(Select::Filename),
@@ -759,10 +754,6 @@ fn option_belongs(select: Select, hit: Hit) -> bool {
     matches!(
         (select, hit),
         (Select::Language, Hit::LangEn | Hit::LangTr)
-            | (
-                Select::Theme,
-                Hit::ThemeSystem | Hit::ThemeDark | Hit::ThemeLight
-            )
             | (
                 Select::Blur,
                 Hit::BlurPixelate | Hit::BlurGaussian
@@ -787,19 +778,6 @@ fn select_options(select: Select, settings: &Settings) -> SelectOptions {
             labels: vec!["English".into(), "Türkçe".into()],
             hits: vec![Hit::LangEn, Hit::LangTr],
             selected: if settings.language == "tr" { 1 } else { 0 },
-        },
-        Select::Theme => SelectOptions {
-            labels: vec![
-                i18n::t("settings.theme.system"),
-                i18n::t("settings.theme.dark"),
-                i18n::t("settings.theme.light"),
-            ],
-            hits: vec![Hit::ThemeSystem, Hit::ThemeDark, Hit::ThemeLight],
-            selected: match settings.theme {
-                ThemeMode::System => 0,
-                ThemeMode::Dark => 1,
-                ThemeMode::Light => 2,
-            },
         },
         Select::Blur => SelectOptions {
             labels: vec![
@@ -910,13 +888,19 @@ fn draw_select_menu(ui: &mut Ui<'_, Hit>, root: Rect, select: Select, anchor: Re
         };
         let text_left = if language_menu {
             let flag = Rect::new(
-                row.left + 10.0,
-                row.top + (row.height() - 12.0) / 2.0,
-                18.0,
-                12.0,
+                row.left + 8.0,
+                row.top + (row.height() - 16.0) / 2.0,
+                20.0,
+                16.0,
             );
-            draw_flag(ui, flag, if index == 0 { "en" } else { "tr" });
-            row.left + 10.0 + 18.0 + 8.0
+            let flag_text = if index == 0 { FLAG_EN } else { FLAG_TR };
+            ui.r.text(
+                flag_text,
+                Font::new(crate::fonts::EMOJI_FAMILY, 14.0),
+                flag,
+                ui.p.text,
+            );
+            row.left + 8.0 + 20.0 + 6.0
         } else {
             row.left + 10.0
         };
@@ -938,40 +922,6 @@ fn draw_select_menu(ui: &mut Ui<'_, Hit>, root: Rect, select: Select, anchor: Re
                 13.0,
                 ui.p.accent,
             );
-        }
-    }
-}
-
-fn draw_flag(ui: &mut Ui<'_, Hit>, rect: Rect, lang: &str) {
-    let r = 2.5;
-    match lang {
-        "tr" => {
-            let red = crate::theme::Rgba::rgb(0xE30A17);
-            let white = crate::theme::Rgba::rgb(0xFFFFFF);
-            ui.r.fill_round(rect, r, red);
-            let cy = rect.top + rect.height() / 2.0;
-            let cx = rect.left + 7.2;
-            ui.r
-                .fill_round(Rect::new(cx - 3.4, cy - 3.4, 6.8, 6.8), 3.4, white);
-            ui.r
-                .fill_round(Rect::new(cx - 1.4, cy - 2.6, 5.2, 5.2), 2.6, red);
-            ui.r
-                .fill_round(Rect::new(rect.left + 11.8, cy - 1.3, 2.6, 2.6), 1.3, white);
-        }
-        _ => {
-            let blue = crate::theme::Rgba::rgb(0x1F3B73);
-            let white = crate::theme::Rgba::rgb(0xFFFFFF);
-            let red = crate::theme::Rgba::rgb(0xD3222F);
-            ui.r.fill_round(rect, r, blue);
-            let inner = rect.inset(1.5);
-            let cy = rect.top + rect.height() / 2.0;
-            let cx = rect.left + rect.width() / 2.0;
-            ui.r.fill(Rect::new(inner.left, cy - 2.2, inner.width(), 4.4), white);
-            ui.r
-                .fill(Rect::new(cx - 2.2, inner.top, 4.4, inner.height()), white);
-            ui.r.fill(Rect::new(inner.left, cy - 1.1, inner.width(), 2.2), red);
-            ui.r
-                .fill(Rect::new(cx - 1.1, inner.top, 2.2, inner.height()), red);
         }
     }
 }
@@ -1343,9 +1293,6 @@ fn action(hit: Hit) {
             update(|s| s.language = "tr".into());
             i18n::init("tr");
         }
-        Hit::ThemeSystem => update(|s| s.theme = ThemeMode::System),
-        Hit::ThemeDark => update(|s| s.theme = ThemeMode::Dark),
-        Hit::ThemeLight => update(|s| s.theme = ThemeMode::Light),
         Hit::AccentPreset(index) => apply_color_preset(ColorField::Accent, index),
         Hit::BackgroundPreset(index) => apply_color_preset(ColorField::Background, index),
         Hit::StarGithub => files::open_url(crate::update::REPO_URL),
@@ -2303,7 +2250,7 @@ fn draw_settings(
     open_select: Option<Select>,
     hex_edit: Option<(ColorField, &str, bool)>,
     height: f32,
-) -> (f32, [Option<Rect>; 5]) {
+) -> (f32, [Option<Rect>; 4]) {
     ui.glyph_button(
         Hit::Home,
         "g.back",
@@ -2322,17 +2269,12 @@ fn draw_settings(
     ui.clip = content;
 
     let settings = state::with(|s| s.settings.clone());
-    let mut select_rects: [Option<Rect>; 5] = [None; 5];
+    let mut select_rects: [Option<Rect>; 4] = [None; 4];
     let mut y = content.top - scroll;
 
     // -- general ------------------------------------------------------------
     y = section(ui, content, y, &i18n::t("settings.section.general"));
-    let mut col = card(
-        ui,
-        content,
-        y,
-        &[54.0, 54.0, 86.0, 86.0, 54.0, 54.0],
-    );
+    let mut col = card(ui, content, y, &[54.0, 86.0, 86.0, 54.0, 54.0]);
     let mut ry = col.top;
 
     let row = Rect::new(col.left, ry, col.width(), 54.0);
@@ -2340,26 +2282,14 @@ fn draw_settings(
     let choice = Rect::new(row.right - 140.0, row.top, 140.0, 54.0);
     select_rects[Select::Language.index()] = Some(choice);
     let model = select_options(Select::Language, &settings);
-    ui.select_trigger(
+    let language_flag = if model.selected == 0 { FLAG_EN } else { FLAG_TR };
+    ui.select_trigger_flag(
         Hit::SelectLanguage,
         "select.language",
         choice,
         &model.labels[model.selected],
         open_select == Some(Select::Language),
-    );
-    ry += 54.0;
-
-    let row = Rect::new(col.left, ry, col.width(), 54.0);
-    setting_row(ui, row, &i18n::t("settings.theme"), None, true);
-    let choice = Rect::new(row.right - 140.0, row.top, 140.0, 54.0);
-    select_rects[Select::Theme.index()] = Some(choice);
-    let model = select_options(Select::Theme, &settings);
-    ui.select_trigger(
-        Hit::SelectTheme,
-        "select.theme",
-        choice,
-        &model.labels[model.selected],
-        open_select == Some(Select::Theme),
+        language_flag,
     );
     ry += 54.0;
 
@@ -3025,24 +2955,9 @@ fn hotkey_label(which: &str) -> String {
 }
 
 pub fn palette() -> theme::Palette {
-    let (mode, accent, background) = state::with(|s| {
-        (
-            s.settings.theme,
-            s.settings.accent.clone(),
-            s.settings.background.clone(),
-        )
-    });
-    let mut palette = match mode {
-        ThemeMode::Light => theme::LIGHT,
-        ThemeMode::Dark => theme::DARK,
-        ThemeMode::System => {
-            if system_light() {
-                theme::LIGHT
-            } else {
-                theme::DARK
-            }
-        }
-    };
+    let (accent, background) =
+        state::with(|s| (s.settings.accent.clone(), s.settings.background.clone()));
+    let mut palette = theme::BASE;
     if let Some(hex) = theme::parse_hex(&accent) {
         palette = palette.with_accent(hex);
     }
@@ -3050,26 +2965,6 @@ pub fn palette() -> theme::Palette {
         palette = palette.with_background(hex);
     }
     palette
-}
-
-fn system_light() -> bool {
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-    let mut value: u32 = 0;
-    let mut size = std::mem::size_of::<u32>() as u32;
-    let path = HSTRING::from("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
-    let name = HSTRING::from("AppsUseLightTheme");
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            &path,
-            &name,
-            RRF_RT_REG_DWORD,
-            None,
-            Some(&mut value as *mut _ as *mut core::ffi::c_void),
-            Some(&mut size),
-        )
-    };
-    status.is_ok() && value != 0
 }
 
 fn anchor_position(width: i32, height: i32) -> (i32, i32) {
@@ -3087,7 +2982,7 @@ fn anchor_position(width: i32, height: i32) -> (i32, i32) {
 
 unsafe fn apply_chrome(hwnd: HWND) {
     unsafe {
-        let dark = windows::core::BOOL::from(palette().is_dark);
+        let dark = windows::core::BOOL::from(true);
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,

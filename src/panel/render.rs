@@ -815,7 +815,7 @@ impl Renderer {
                 },
                 &layout,
                 &brush,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
         }
     }

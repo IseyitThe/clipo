@@ -5,6 +5,32 @@ All notable changes to clipo are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- **Real emoji flags.** The language menu uses Twemoji color flags for
+  American English and Turkish, rendered as emoji rather than hand-drawn
+  shapes. The selected language also shows its flag inline in the closed
+  Language selector.
+
+### Changed
+
+- **Theme setting removed.** The app keeps its warm graphite palette; accent
+  color, background color, and language are still configurable in Settings.
+  An old saved `theme` value is ignored, and the Settings Theme row and
+  light palette are gone.
+- **Rust and dependency refresh.** Updated the Rust toolchain to 1.100.1
+  and refreshed locked dependencies (including `libc` 0.2.192).
+- **Docs refresh.** Redesigned the README with new preview images, the
+  emoji wordmark header, a Turkish translation (`README.tr.md`), and a
+  Discord link.
+
+### Fixed
+
+- **Language menu flags.** The language select menu now shows real US and
+  Turkish flag emoji, and the English copy uses American spelling.
+
 ## [0.4.0] - 2026-12-21
 
 ### Added
