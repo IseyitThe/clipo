@@ -15,14 +15,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.4.0-black?style=flat" alt="Version 0.4.0"></a>
+  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.5.0-black?style=flat" alt="Version 0.5.0"></a>
   <a href="https://github.com/alper-dev/clipo"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat" alt="Windows 10 and 11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat" alt="MIT license"></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-dea584?style=flat" alt="Built with Rust"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases/latest/download/clipo-setup-0.4.0.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.4.0-111111?style=for-the-badge" alt="Download for Windows"></a>
+  <a href="https://github.com/alper-dev/clipo/releases/latest/download/clipo-setup-0.5.0.exe"><img src="https://img.shields.io/badge/Download%20for%20Windows-v0.5.0-111111?style=for-the-badge" alt="Download for Windows"></a>
 </p>
 
 <p align="center">
@@ -109,7 +109,7 @@ Global hotkeys can be changed in **Settings → Hotkeys**.
 <details>
 <summary><b>Download, build and installer</b></summary>
 
-Download `clipo-setup-0.4.0.exe` from [Releases](https://github.com/alper-dev/clipo/releases). It installs per user to `%LOCALAPPDATA%\Programs\clipo`, creates a Start Menu shortcut and an Apps & Features entry. Start with Windows and launch-after-install are on by default. No admin prompt.
+Download `clipo-setup-0.5.0.exe` from [Releases](https://github.com/alper-dev/clipo/releases). It installs per user to `%LOCALAPPDATA%\Programs\clipo`, creates a Start Menu shortcut and an Apps & Features entry. Start with Windows and launch-after-install are on by default. No admin prompt.
 
 <p align="center">
   <img src="docs/screenshots/installer.png" alt="clipo installer" width="330">

@@ -22,7 +22,7 @@ Include what you can:
 
 ## Supported versions
 
-Security fixes target the latest release (currently `0.4.x`). Older versions
+Security fixes target the latest release (currently `0.5.x`). Older versions
 should update from the latest [GitHub Release](https://github.com/alper-dev/clipo/releases/latest).
 
 ## Response
