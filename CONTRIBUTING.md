@@ -24,7 +24,7 @@ You need:
 - PowerShell, and `uv` for the optional asset generator scripts
 
 ```powershell
-cargo build --release      # app -> target\release\clipo.exe
+cargo build --release --locked      # app -> target\release\clipo.exe
 cargo test --release --locked   # unit tests
 powershell -File scripts\build-installer.ps1   # dist\clipo-setup-<version>.exe
 ```
@@ -158,7 +158,7 @@ see [SECURITY.md](SECURITY.md).
 2. Fork, create a focused branch, and keep commits scoped.
 3. Add or update tests where logic allows (`cargo test --release --locked`), and check the change in the real release build for UI or recording work.
 4. Add a line in `CHANGELOG.md` for behavior changes (under `[Unreleased]` or the next version heading).
-5. Update the README or translations if the change affects them.
+5. Update the README files (`README.md` and `README.tr.md`), preview images or translations if the change affects them.
 6. Open the pull request with a short summary and how you verified it.
 
 By contributing, you agree that your contribution is licensed under the MIT

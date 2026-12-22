@@ -11,7 +11,7 @@
 
 <p align="center">
   <b>Windows 10 ve 11 için hızlı ve minik ekran görüntüsü ve ekran kaydı aracı.</b><br>
-  <sub>Yerel Rust. Electron yok, web görünümü yok, harici çalışma zamanı yok. Yaklaşık 1,4&nbsp;MB.</sub>
+  <sub>Yerel Rust. Electron yok, web görünümü yok, harici çalışma zamanı yok. Yaklaşık 1,5&nbsp;MB.</sub>
 </p>
 
 <p align="center">

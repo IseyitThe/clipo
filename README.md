@@ -11,7 +11,7 @@
 
 <p align="center">
   <b>Fast, tiny screenshots and screen recording for Windows 10 and 11.</b><br>
-  <sub>Native Rust. No Electron, no web view, no runtime. About 1.4&nbsp;MB.</sub>
+  <sub>Native Rust. No Electron, no web view, no runtime. About 1.5&nbsp;MB.</sub>
 </p>
 
 <p align="center">

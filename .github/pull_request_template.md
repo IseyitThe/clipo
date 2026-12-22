@@ -17,4 +17,4 @@ What does this change and why?
 - [ ] Checked the real release build for UI changes
 - [ ] Updated `locales/en.json` and `locales/tr.json` together for text changes
 - [ ] Added a line under `[Unreleased]` in `CHANGELOG.md` if behavior changed
-- [ ] Updated README/CONTRIBUTING if needed
+- [ ] Updated `README.md`, `README.tr.md` or `CONTRIBUTING.md` if needed
