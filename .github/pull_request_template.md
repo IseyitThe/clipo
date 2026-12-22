@@ -16,5 +16,5 @@ What does this change and why?
 - [ ] Builds with no compiler warnings
 - [ ] Checked the real release build for UI changes
 - [ ] Updated `locales/en.json` and `locales/tr.json` together for text changes
-- [ ] Added a line under `[Unreleased]` in `CHANGELOG.md` if behaviour changed
+- [ ] Added a line under `[Unreleased]` in `CHANGELOG.md` if behavior changed
 - [ ] Updated README/CONTRIBUTING if needed

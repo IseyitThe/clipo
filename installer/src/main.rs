@@ -57,7 +57,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\clipo";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-// Palette, same as the app's dark theme.
+// Palette, same as the app's graphite palette.
 const SURFACE: u32 = 0x0A0A0A;
 const HOVER: u32 = 0x151515;
 const BORDER: u32 = 0x2A2A2E;

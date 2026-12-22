@@ -16,7 +16,7 @@ body:
     id: idea
     attributes:
       label: What do you have in mind?
-      description: A rough behaviour or UI idea is fine.
+      description: A rough behavior or UI idea is fine.
     validations:
       required: true
   - type: textarea

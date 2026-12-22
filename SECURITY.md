@@ -22,7 +22,7 @@ Include what you can:
 
 ## Supported versions
 
-Security fixes target the latest release (currently `0.3.x`). Older versions
+Security fixes target the latest release (currently `0.4.x`). Older versions
 should update from the latest [GitHub Release](https://github.com/alper-dev/clipo/releases/latest).
 
 ## Response
@@ -33,5 +33,6 @@ credit you in the advisory unless you prefer not to be named.
 
 ## Third-party components
 
-Outfit, Lucide icons and the bundled shutter sound are credited in the README
-with their own licences. Report problems in those assets upstream as well.
+Outfit, Lucide icons, Twemoji Mozilla flag glyphs and the bundled shutter
+sound are credited in the README with their own licenses. Report problems in
+those assets upstream as well.
