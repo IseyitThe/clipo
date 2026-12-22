@@ -15,14 +15,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.5.0-black?style=flat" alt="Sürüm 0.5.0"></a>
+  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.5.1-black?style=flat" alt="Sürüm 0.5.1"></a>
   <a href="https://github.com/alper-dev/clipo"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat" alt="Windows 10 ve 11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat" alt="MIT lisansı"></a>
   <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-dea584?style=flat" alt="Rust ile geliştirildi"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases/latest/download/clipo-setup-0.5.0.exe"><img src="https://img.shields.io/badge/Windows%20i%C3%A7in%20%C4%B0ndir-v0.5.0-111111?style=for-the-badge" alt="Windows için İndir"></a>
+  <a href="https://github.com/alper-dev/clipo/releases/latest/download/clipo-setup-0.5.1.exe"><img src="https://img.shields.io/badge/Windows%20i%C3%A7in%20%C4%B0ndir-v0.5.1-111111?style=for-the-badge" alt="Windows için İndir"></a>
 </p>
 
 <p align="center">
@@ -109,7 +109,7 @@ Global kısayollar **Ayarlar → Kısayollar** bölümünden değiştirilebilir.
 <details>
 <summary><b>İndirme, derleme ve kurulum</b></summary>
 
-`clipo-setup-0.5.0.exe` dosyasını [Sürümler](https://github.com/alper-dev/clipo/releases) sayfasından indirin. Kullanıcı başına `%LOCALAPPDATA%\Programs\clipo` konumuna kurar, Başlat menüsü kısayolu ve Uygulamalar ve özellikler girdisi oluşturur. Windows ile başlat ve kurduktan sonra clipo'yu aç seçenekleri varsayılan olarak etkindir. Yönetici izni istemez.
+`clipo-setup-0.5.1.exe` dosyasını [Sürümler](https://github.com/alper-dev/clipo/releases) sayfasından indirin. Kullanıcı başına `%LOCALAPPDATA%\Programs\clipo` konumuna kurar, Başlat menüsü kısayolu ve Uygulamalar ve özellikler girdisi oluşturur. Windows ile başlat ve kurduktan sonra clipo'yu aç seçenekleri varsayılan olarak etkindir. Yönetici izni istemez.
 
 <p align="center">
   <img src="docs/screenshots/installer.png" alt="clipo kurulum ekranı" width="330">
