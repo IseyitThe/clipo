@@ -101,9 +101,23 @@ enum Phase {
     Done,
 }
 
+#[derive(Clone, Debug)]
+struct ExistingInstall {
+    dir: PathBuf,
+    version: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InstallKind {
+    Fresh,
+    Update,
+    Repair,
+}
+
 struct State {
     mode: Mode,
     phase: Phase,
+    existing: Option<ExistingInstall>,
     scale: f32,
     hover: Option<u32>,
     pressed: Option<u32>,
@@ -264,14 +278,31 @@ fn main() {
                 as u32,
         );
 
+        let existing = match mode {
+            Mode::Install => existing_install(),
+            Mode::Uninstall => None,
+        };
+        if let Some(found) = &existing {
+            trace(&format!(
+                "existing install: dir={} version={}",
+                found.dir.display(),
+                found.version.as_deref().unwrap_or("unknown")
+            ));
+        }
+        let initial_windows = if existing.is_some() {
+            reg_value_exists(RUN_KEY, "clipo")
+        } else {
+            true
+        };
         STATE.with(|cell| {
             *cell.borrow_mut() = Some(State {
                 mode,
                 phase: Phase::Ready,
+                existing,
                 scale,
                 hover: None,
                 pressed: None,
-                cb_windows: true,
+                cb_windows: initial_windows,
                 cb_launch: true,
                 cb_settings: false,
                 cb_shots: false,
@@ -358,6 +389,48 @@ fn current_install_dir() -> PathBuf {
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .filter(|p| p.join("clipo.exe").exists())
         .unwrap_or_else(install_dir)
+}
+
+/// Find an existing clipo installation from the Apps & features entry or
+/// the files left in a previous install folder.
+fn existing_install() -> Option<ExistingInstall> {
+    let default_dir = install_dir();
+    let registered = reg_key_exists(UNINSTALL_KEY);
+    let located = reg_get_string(UNINSTALL_KEY, "InstallLocation")
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.join("clipo.exe").exists());
+    let default_exe = default_dir.join("clipo.exe").exists();
+    if !registered && !default_exe && located.is_none() {
+        return None;
+    }
+    let dir = located
+        .or_else(|| default_exe.then_some(default_dir))
+        .unwrap_or_else(install_dir);
+    let version = reg_get_string(UNINSTALL_KEY, "DisplayVersion")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    Some(ExistingInstall { dir, version })
+}
+
+fn target_dir(st: &State) -> PathBuf {
+    st.existing
+        .as_ref()
+        .map(|e| e.dir.clone())
+        .unwrap_or_else(install_dir)
+}
+
+fn install_kind(st: &State) -> InstallKind {
+    install_kind_for(st.existing.as_ref())
+}
+
+fn install_kind_for(existing: Option<&ExistingInstall>) -> InstallKind {
+    match existing {
+        None => InstallKind::Fresh,
+        Some(found) if found.version.as_deref() == Some(VERSION) => InstallKind::Repair,
+        Some(_) => InstallKind::Update,
+    }
 }
 
 fn start_menu_shortcut() -> PathBuf {
@@ -484,6 +557,77 @@ fn reg_set_dword(subkey: &str, name: &str, data: u32) {
     }
 }
 
+fn reg_get_string(subkey: &str, name: &str) -> Option<String> {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let sub = HSTRING::from(subkey);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &sub, Some(0), KEY_QUERY_VALUE, &mut hkey)
+            != ERROR_SUCCESS
+        {
+            return None;
+        }
+        let name = HSTRING::from(name);
+        let mut ty = REG_VALUE_TYPE::default();
+        let mut size = 0u32;
+        if RegQueryValueExW(hkey, &name, None, Some(&mut ty), None, Some(&mut size))
+            != ERROR_SUCCESS
+            || size < 2
+        {
+            let _ = RegCloseKey(hkey);
+            return None;
+        }
+        let mut bytes = vec![0u8; size as usize];
+        let res = RegQueryValueExW(
+            hkey,
+            &name,
+            None,
+            Some(&mut ty),
+            Some(bytes.as_mut_ptr()),
+            Some(&mut size),
+        );
+        let _ = RegCloseKey(hkey);
+        if res != ERROR_SUCCESS || (ty != REG_SZ && ty != REG_EXPAND_SZ) {
+            return None;
+        }
+        let chars: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let end = chars.iter().position(|&c| c == 0).unwrap_or(chars.len());
+        String::from_utf16(&chars[..end]).ok()
+    }
+}
+
+fn reg_key_exists(subkey: &str) -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let sub = HSTRING::from(subkey);
+        let res = RegOpenKeyExW(HKEY_CURRENT_USER, &sub, Some(0), KEY_QUERY_VALUE, &mut hkey);
+        if res == ERROR_SUCCESS {
+            let _ = RegCloseKey(hkey);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn reg_value_exists(subkey: &str, name: &str) -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        let sub = HSTRING::from(subkey);
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &sub, Some(0), KEY_QUERY_VALUE, &mut hkey)
+            != ERROR_SUCCESS
+        {
+            return false;
+        }
+        let name = HSTRING::from(name);
+        let res = RegQueryValueExW(hkey, &name, None, None, None, None);
+        let _ = RegCloseKey(hkey);
+        res == ERROR_SUCCESS
+    }
+}
+
 fn reg_delete_tree(subkey: &str) {
     unsafe {
         let sub = HSTRING::from(subkey);
@@ -548,7 +692,16 @@ fn create_shortcut(lnk: &Path, target: &Path, workdir: &Path) -> bool {
 // ---------------------------------------------------------------------------
 
 fn do_install(st: &State) -> Result<(), String> {
-    let dir = install_dir();
+    let dir = target_dir(st);
+    trace(&format!(
+        "install action: {} -> {}",
+        match install_kind(st) {
+            InstallKind::Fresh => "fresh",
+            InstallKind::Update => "update",
+            InstallKind::Repair => "repair",
+        },
+        dir.display()
+    ));
     close_running_clipo();
     std::fs::create_dir_all(&dir).map_err(|e| {
         t(
@@ -577,6 +730,8 @@ fn do_install(st: &State) -> Result<(), String> {
     }
     let _ = std::fs::remove_file(dir.join("clipo.exe.old"));
     let _ = std::fs::remove_file(dir.join("clipo.exe.new"));
+    let _ = std::fs::remove_file(dir.join("uninstall.exe.old"));
+    let _ = std::fs::remove_file(dir.join("uninstall.exe.new"));
 
     let uninstall = dir.join("uninstall.exe");
     let current = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -755,7 +910,9 @@ fn delete_clipo_files(dir: &Path, pattern: &str, extensions: &[&str], default_di
 /// it the bin icon and refresh the Apps & features version. Used by the
 /// app's silent updater so the uninstaller matches the new version.
 fn update_uninstaller_only() -> bool {
-    let dir = install_dir();
+    let dir = existing_install()
+        .map(|found| found.dir)
+        .unwrap_or_else(install_dir);
     let exe = dir.join("clipo.exe");
     if !exe.exists() {
         return false;
@@ -1481,15 +1638,25 @@ fn draw(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32) {
     let width_dip = 460.0;
 
     // Title row and close X (all phases share these).
+    let kind = install_kind(st);
+    let title = match (st.mode, st.phase) {
+        (Mode::Install, Phase::Ready) => match kind {
+            InstallKind::Fresh => t("Install clipo", "clipo'yu kur"),
+            InstallKind::Update => t("Update clipo", "clipo'yu güncelle"),
+            InstallKind::Repair => t("Repair clipo", "clipo'yu onar"),
+        },
+        (Mode::Install, Phase::Done) => match kind {
+            InstallKind::Fresh => t("clipo is installed", "clipo kuruldu"),
+            InstallKind::Update => t("clipo is updated", "clipo güncellendi"),
+            InstallKind::Repair => t("clipo is repaired", "clipo onarıldı"),
+        },
+        (Mode::Uninstall, Phase::Ready) => t("Uninstall clipo", "clipo'yu kaldır"),
+        (Mode::Uninstall, Phase::Done) => t("clipo was uninstalled", "clipo kaldırıldı"),
+    };
     unsafe {
         draw_text(
             dc,
-            &match (st.mode, st.phase) {
-                (Mode::Install, Phase::Ready) => t("Install clipo", "clipo'yu kur"),
-                (Mode::Install, Phase::Done) => t("clipo is installed", "clipo kuruldu"),
-                (Mode::Uninstall, Phase::Ready) => t("Uninstall clipo", "clipo'yu kaldır"),
-                (Mode::Uninstall, Phase::Done) => t("clipo was uninstalled", "clipo kaldırıldı"),
-            },
+            &title,
             rect(s, 28.0, 22.0, width_dip - 100.0, 34.0),
             fonts.title,
             TEXT,
@@ -1552,12 +1719,36 @@ fn draw(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32) {
 fn draw_install_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f: &Fonts) {
     let s = st.scale;
     let width_dip = 460.0;
-    let sub = t(
-        &format!(
-            "Version {VERSION}"
+    let kind = install_kind(st);
+    let sub = match kind {
+        InstallKind::Fresh => t(&format!("Version {VERSION}"), &format!("Sürüm {VERSION}")),
+        InstallKind::Repair => t(
+            &format!(
+                "Version {VERSION} is already installed. This repairs it and keeps your settings."
+            ),
+            &format!(
+                "{VERSION} sürümü zaten kurulu. Bu, kurulumu onarır ve ayarlarını korur."
+            ),
         ),
-        &format!("Sürüm {VERSION}"),
-    );
+        InstallKind::Update => match st.existing.as_ref().and_then(|e| e.version.as_deref()) {
+            Some(installed) => t(
+                &format!(
+                    "Version {installed} is installed. This updates it to {VERSION} and keeps your settings."
+                ),
+                &format!(
+                    "{installed} sürümü kurulu. Bu, clipo'yu {VERSION} sürümüne günceller ve ayarlarını korur."
+                ),
+            ),
+            None => t(
+                &format!(
+                    "An existing installation was found. This updates it to {VERSION} and keeps your settings."
+                ),
+                &format!(
+                    "Mevcut bir kurulum bulundu. Bu, kurulumu {VERSION} sürümüne günceller ve ayarlarını korur."
+                ),
+            ),
+        },
+    };
     unsafe {
         draw_text(
             dc,
@@ -1572,15 +1763,19 @@ fn draw_install_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f
     // Install location as plain static text: no field, no border, nothing
     // that looks editable.
     unsafe {
+        let location_label = match kind {
+            InstallKind::Fresh => t("Installs to", "Kurulacak yer"),
+            _ => t("Installed at", "Kurulu yer"),
+        };
         draw_text(
             dc,
-            &t("Installs to", "Kurulacak yer"),
+            &location_label,
             rect(s, 28.0, 106.0, width_dip - 56.0, 16.0),
             f.small,
             FAINT,
             DT_LEFT | DT_TOP | DT_SINGLELINE,
         );
-        let path = install_dir().to_string_lossy().to_string();
+        let path = target_dir(st).to_string_lossy().to_string();
         draw_text(
             dc,
             &path,
@@ -1604,6 +1799,11 @@ fn draw_install_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f
         st.cb_windows,
         &t("Start with Windows", "Windows ile başlat"),
     );
+    let launch_label = match kind {
+        InstallKind::Fresh => t("Launch clipo after installing", "Kurduktan sonra clipo'yu aç"),
+        InstallKind::Update => t("Launch clipo after updating", "Güncelledikten sonra clipo'yu aç"),
+        InstallKind::Repair => t("Launch clipo after repairing", "Onardıktan sonra clipo'yu aç"),
+    };
     draw_check_row(
         st,
         dc,
@@ -1615,11 +1815,16 @@ fn draw_install_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f
         28.0,
         228.0,
         st.cb_launch,
-        &t("Launch clipo after installing", "Kurduktan sonra clipo'yu aç"),
+        &launch_label,
     );
 
     draw_error(st, dc, f, 258.0);
     let by = 284.0;
+    let primary_label = match kind {
+        InstallKind::Fresh => t("Install", "Kur"),
+        InstallKind::Update => t("Update", "Güncelle"),
+        InstallKind::Repair => t("Repair", "Onar"),
+    };
     draw_buttons(
         st,
         dc,
@@ -1628,11 +1833,7 @@ fn draw_install_ready(st: &mut State, dc: HDC, buf: &mut [u8], w: i32, h: i32, f
         h,
         f,
         by,
-        Some((
-            ID_PRIMARY,
-            t("Install", "Kur"),
-            true,
-        )),
+        Some((ID_PRIMARY, primary_label, true)),
         t("Cancel", "İptal"),
     );
 }
@@ -2257,6 +2458,26 @@ mod tests {
             assert!(dir.join(name).exists(), "{name} should stay");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn existing_installation_kind() {
+        assert_eq!(install_kind_for(None), InstallKind::Fresh);
+        let old = ExistingInstall {
+            dir: PathBuf::from(r"C:\clipo"),
+            version: Some("0.5.4".to_string()),
+        };
+        assert_eq!(install_kind_for(Some(&old)), InstallKind::Update);
+        let same = ExistingInstall {
+            dir: PathBuf::from(r"C:\clipo"),
+            version: Some(VERSION.to_string()),
+        };
+        assert_eq!(install_kind_for(Some(&same)), InstallKind::Repair);
+        let unknown = ExistingInstall {
+            dir: PathBuf::from(r"C:\clipo"),
+            version: None,
+        };
+        assert_eq!(install_kind_for(Some(&unknown)), InstallKind::Update);
     }
 
     #[test]

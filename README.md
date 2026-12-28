@@ -111,7 +111,7 @@ Global hotkeys can be changed or cleared in **Settings → Hotkeys**; assigning 
 <details>
 <summary><b>Download, build and installer</b></summary>
 
-Download `clipo-setup-0.6.0.exe` from [Releases](https://github.com/alper-dev/clipo/releases). It installs per user to `%LOCALAPPDATA%\Programs\clipo`, creates a Start Menu shortcut and an Apps & Features entry. Start with Windows and launch-after-install are on by default. No admin prompt.
+Download `clipo-setup-0.6.0.exe` from [Releases](https://github.com/alper-dev/clipo/releases). It installs per user to `%LOCALAPPDATA%\Programs\clipo`, creates a Start Menu shortcut and an Apps & Features entry. Start with Windows and launch-after-install are on by default. Running setup on an existing install offers Update or Repair and keeps your settings. No admin prompt.
 
 <p align="center">
   <img src="docs/screenshots/installer.png" alt="clipo installer" width="330">

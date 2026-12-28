@@ -111,7 +111,7 @@ Global kısayollar **Ayarlar → Kısayollar** bölümünden değiştirilebilir 
 <details>
 <summary><b>İndirme, derleme ve kurulum</b></summary>
 
-`clipo-setup-0.6.0.exe` dosyasını [Sürümler](https://github.com/alper-dev/clipo/releases) sayfasından indirin. Kullanıcı başına `%LOCALAPPDATA%\Programs\clipo` konumuna kurar, Başlat menüsü kısayolu ve Uygulamalar ve özellikler girdisi oluşturur. Windows ile başlat ve kurduktan sonra clipo'yu aç seçenekleri varsayılan olarak etkindir. Yönetici izni istemez.
+`clipo-setup-0.6.0.exe` dosyasını [Sürümler](https://github.com/alper-dev/clipo/releases) sayfasından indirin. Kullanıcı başına `%LOCALAPPDATA%\Programs\clipo` konumuna kurar, Başlat menüsü kısayolu ve Uygulamalar ve özellikler girdisi oluşturur. Windows ile başlat ve kurduktan sonra clipo'yu aç seçenekleri varsayılan olarak etkindir. Mevcut bir kurulumda setup'ı çalıştırmak Güncelle veya Onar seçeneği sunar ve ayarlarını korur. Yönetici izni istemez.
 
 <p align="center">
   <img src="docs/screenshots/installer.png" alt="clipo kurulum ekranı" width="330">
