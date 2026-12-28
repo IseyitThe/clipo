@@ -1,5 +1,5 @@
-//! Colour palette: warm graphite surfaces, cream primary actions, one coral
-//! accent. Accent and background settings override individual roles.
+//! Colour palette: warm plum surfaces, cream primary actions, one red accent.
+//! Accent and background settings override individual roles.
 
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
@@ -120,7 +120,7 @@ pub struct Palette {
     pub primary: Rgba,
     pub primary_hover: Rgba,
     pub on_primary: Rgba,
-    /// Coral highlight for small accents, active switches and selections.
+    /// Highlight for small accents, active switches and selections.
     pub accent: Rgba,
     pub accent_hover: Rgba,
     pub on_accent: Rgba,
@@ -130,7 +130,7 @@ pub struct Palette {
 }
 
 /// Roles for floating bars and GDI overlays, matching the panel's warm
-/// graphite look. Translucent borders are flattened over the bar surface so
+/// dark look. Translucent borders are flattened over the bar surface so
 /// the same values work in GDI (which has no alpha) and Direct2D.
 #[derive(Clone, Copy)]
 pub struct BarPalette {
@@ -203,11 +203,11 @@ impl Palette {
 }
 
 pub const BASE: Palette = Palette {
-    bg: Rgba::rgb(0x14110E),
-    bg_top: Rgba::rgb(0x221E18),
-    surface: Rgba::rgb(0x1E1A16),
-    surface_hover: Rgba::rgb(0x28231D),
-    surface_active: Rgba::rgb(0x342D24),
+    bg: Rgba::rgb(0x000000),
+    bg_top: Rgba::rgb(0x25182A),
+    surface: Rgba::rgb(0x211626),
+    surface_hover: Rgba::rgb(0x322637),
+    surface_active: Rgba::rgb(0x3F3444),
     border: Rgba::rgb(0xF4EADB).alpha(0.09),
     border_strong: Rgba::rgb(0xF4EADB).alpha(0.19),
     text: Rgba::rgb(0xF2EDE3),
@@ -216,9 +216,9 @@ pub const BASE: Palette = Palette {
     primary: Rgba::rgb(0xEEE6D8),
     primary_hover: Rgba::rgb(0xF7F0E4),
     on_primary: Rgba::rgb(0x211B15),
-    accent: Rgba::rgb(0xF08A5D),
-    accent_hover: Rgba::rgb(0xF59C73),
-    on_accent: Rgba::rgb(0x23160F),
+    accent: Rgba::rgb(0xE0564E),
+    accent_hover: Rgba::rgb(0xE5716A),
+    on_accent: Rgba::rgb(0xFFF8EF),
     danger: Rgba::rgb(0xF06A4F),
     info: Rgba::rgb(0x7FB2D9),
 };
