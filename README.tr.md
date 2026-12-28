@@ -15,10 +15,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.6.0-black?style=flat" alt="Sürüm 0.6.0"></a>
-  <a href="https://github.com/alper-dev/clipo"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat" alt="Windows 10 ve 11"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat" alt="MIT lisansı"></a>
-  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-dea584?style=flat" alt="Rust ile geliştirildi"></a>
+  <a href="https://github.com/alper-dev/clipo/releases"><img src="https://img.shields.io/badge/version-0.6.0-black?style=flat-square" alt="Sürüm 0.6.0"></a>
+  <a href="https://github.com/alper-dev/clipo"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4?style=flat-square" alt="Windows 10 ve 11"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT lisansı"></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square" alt="Rust ile geliştirildi"></a>
 </p>
 
 <p align="center">
