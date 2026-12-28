@@ -13,6 +13,12 @@ and this project follows [Semantic Versioning](https://semver.org).
   offers Update or Repair, updates it in place, keeps settings and history, and
   keeps the saved Start with Windows choice.
 
+### Fixed
+
+- **Recent list after deleting files.** Removing screenshots or recordings
+  outside clipo drops their Recent entries when the panel next opens, even
+  when auto retention is off.
+
 ## [0.6.0] - 2026-12-28
 
 ### Added

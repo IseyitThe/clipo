@@ -329,6 +329,7 @@ pub fn toggle() {
 }
 
 pub fn show() {
+    let history_changed = crate::retention::prune_missing_history();
     let Some((hwnd, width, height, base)) = PANEL.with(|cell| {
         cell.borrow().as_ref().map(|p| {
             let width = (PANEL_W * p.scale).round() as i32;
@@ -367,6 +368,9 @@ pub fn show() {
             panel.ctx_menu = None;
             panel.hex_edit = None;
             panel.saved_sizes = None;
+            if history_changed {
+                panel.thumbs.clear();
+            }
         }
     });
 
@@ -1136,6 +1140,10 @@ impl Panel {
                 None
             }
             Hit::Home => {
+                if crate::retention::prune_missing_history() {
+                    self.thumbs.clear();
+                }
+                self.saved_sizes = None;
                 self.start_page_switch(-1.0);
                 self.page = Page::Home;
                 self.scroll = 0.0;

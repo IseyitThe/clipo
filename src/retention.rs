@@ -5,6 +5,7 @@
 //! extensions clipo writes are considered, so unrelated files in the folder
 //! are never touched.
 
+use std::collections::VecDeque;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -27,26 +28,34 @@ pub fn sweep() {
             s.settings.filename_pattern.clone(),
         )
     });
-    if !enabled {
-        return;
+    if enabled
+        && let Some(cutoff) =
+            SystemTime::now().checked_sub(Duration::from_secs(days as u64 * 86_400))
+    {
+        let _ = sweep_dir(&shots_dir, &pattern, MediaKind::Image, cutoff);
+        let _ = sweep_dir(&recordings_dir, &pattern, MediaKind::Recording, cutoff);
     }
-    let Some(cutoff) = SystemTime::now().checked_sub(Duration::from_secs(days as u64 * 86_400))
-    else {
-        return;
-    };
-
-    let removed = sweep_dir(&shots_dir, &pattern, MediaKind::Image, cutoff)
-        | sweep_dir(&recordings_dir, &pattern, MediaKind::Recording, cutoff);
-
     // History should not point at files that are gone (deleted here or by
-    // hand), so keep the list honest either way.
+    // hand), so keep the list honest even when auto retention is off.
+    prune_missing_history();
+}
+
+/// Drop history entries whose files were removed outside clipo.
+/// Returns true when the history changed.
+pub fn prune_missing_history() -> bool {
     state::with(|s| {
-        let before = s.history.len();
-        s.history.retain(|e| Path::new(&e.path).exists());
-        if removed || s.history.len() != before {
+        let changed = retain_existing(&mut s.history);
+        if changed {
             storage::save_history(&s.history);
         }
-    });
+        changed
+    })
+}
+
+fn retain_existing(history: &mut VecDeque<storage::HistoryEntry>) -> bool {
+    let before = history.len();
+    history.retain(|e| Path::new(&e.path).exists());
+    history.len() != before
 }
 
 /// Total bytes of saved screenshots and recordings clipo itself wrote, using
@@ -198,6 +207,33 @@ mod tests {
         assert!(is_clipo_file(vid, pattern, MediaKind::Recording));
         assert!(!is_clipo_file(vid, pattern, MediaKind::Image));
         assert!(!is_clipo_file(other, pattern, MediaKind::Recording));
+    }
+
+    #[test]
+    fn drops_history_entries_for_missing_files() {
+        let dir = std::env::temp_dir().join(format!("clipo-history-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let present = dir.join("clipo_2026-12-20_13-00-00.png");
+        std::fs::write(&present, b"x").unwrap();
+        let make = |path: &Path| storage::HistoryEntry {
+            created: 1,
+            path: path.to_string_lossy().to_string(),
+            width: 1,
+            height: 1,
+            size_bytes: 1,
+            kind: storage::HistoryKind::Screenshot,
+            duration_secs: None,
+        };
+        let mut history = VecDeque::from([
+            make(&present),
+            make(&dir.join("missing.png")),
+        ]);
+        assert!(retain_existing(&mut history));
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].path, present.to_string_lossy());
+        assert!(!retain_existing(&mut history));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
