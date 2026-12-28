@@ -57,7 +57,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\clipo";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-// Palette, same as the app's graphite palette.
+// Dark installer palette.
 const SURFACE: u32 = 0x0A0A0A;
 const HOVER: u32 = 0x151515;
 const BORDER: u32 = 0x2A2A2E;
@@ -623,9 +623,49 @@ fn do_install(st: &State) -> Result<(), String> {
     }
 
     if st.cb_launch {
-        let _ = std::process::Command::new(&exe).spawn();
+        launch_clipo(&exe);
     }
     Ok(())
+}
+
+fn launch_clipo(exe: &Path) {
+    if is_elevated() {
+        if let Err(error) = std::process::Command::new("explorer.exe")
+            .arg(exe)
+            .spawn()
+        {
+            trace(&format!("launch through explorer failed: {error:?}"));
+        }
+        return;
+    }
+    if let Err(error) = std::process::Command::new(exe).spawn() {
+        trace(&format!("launch clipo failed: {error:?}"));
+    }
+}
+
+fn is_elevated() -> bool {
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut size = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut _ as *mut core::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
+    }
 }
 
 fn do_uninstall(st: &State) -> Result<(), String> {
