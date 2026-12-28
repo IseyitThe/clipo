@@ -5,6 +5,36 @@ All notable changes to clipo are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- **Recording quality setting.** Settings → Video offers Low, Medium and High
+  recording quality. Medium is the new default and makes smaller MP4 files.
+
+### Changed
+
+- **Smaller screen recordings.** The default H.264 bitrate target is about half
+  of the previous one (4 Mbps for 1080p30 and 8 Mbps for 1080p60 instead of 8
+  and 16 Mbps). High uses the previous bitrate formula.
+- **Recordings always include the mouse cursor.** The "Include cursor in
+  screenshots" setting now only affects screenshots.
+- **New default colors.** The default background is the plum preset
+  (`#25182A`) and the default accent is the red preset (`#E0564E`).
+
+### Fixed
+
+- **More reliable screen capture startup.** Recording opens its Windows
+  Graphics Capture item and session on the UI thread, checks
+  `GraphicsCaptureSession.IsSupported()` and logs it. Windows Graphics Capture
+  monitor capture needs Windows 10 version 1903 or later; older builds use the
+  capture fallbacks. The installer starts clipo at normal user level even when
+  setup was run as administrator.
+- **Cursor in the Desktop Duplication fallback.** When Windows Graphics
+  Capture is refused, recording uses DXGI Desktop Duplication again and draws
+  the mouse cursor from the DXGI pointer shape at the output-relative pointer
+  position, keeping the GPU recording path instead of dropping to GDI frames.
+
 ## [0.5.4] - 2026-12-23
 
 ### Fixed

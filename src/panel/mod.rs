@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::app::Command;
-use crate::storage::{BlurStyle, ImageFormat, Settings};
+use crate::storage::{BlurStyle, ImageFormat, Settings, VideoQuality};
 use crate::{autostart, files, hotkeys, i18n, state, storage, theme};
 use render::{Font, Rect, Renderer};
 use ui::{DISPLAY_FAMILY, TEXT_FAMILY, Ui};
@@ -85,23 +85,23 @@ const FLAG_EN: &str = "\u{1F1FA}\u{1F1F8}";
 const FLAG_TR: &str = "\u{1F1F9}\u{1F1F7}";
 
 const ACCENT_PRESETS: [&str; 8] = [
-    "#F08A5D", // coral (default)
+    "#F08A5D", // coral
     "#E6A23C", // amber
     "#4CAF7A", // green
     "#2BB6A8", // teal
     "#5B8DEF", // blue
     "#A875E8", // purple
     "#E56B9A", // pink
-    "#E0564E", // red
+    "#E0564E", // red (default)
 ];
 
 const BACKGROUND_PRESETS: [&str; 8] = [
-    "#221E18", // graphite (default dark top)
+    "#221E18", // graphite
     "#1B1B1F", // charcoal
     "#101827", // midnight
     "#12233A", // navy
     "#14261D", // forest
-    "#25182A", // plum
+    "#25182A", // plum (default dark top)
     "#2A141A", // wine
     "#1E242A", // slate
 ];
@@ -119,18 +119,22 @@ enum Select {
     Blur,
     Format,
     Filename,
+    Quality,
 }
 
 impl Select {
-    fn index(self) -> usize {
+    const fn index(self) -> usize {
         match self {
             Select::Language => 0,
             Select::Blur => 1,
             Select::Format => 2,
             Select::Filename => 3,
+            Select::Quality => 4,
         }
     }
 }
+
+const SELECT_COUNT: usize = Select::Quality.index() + 1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Bind {
@@ -186,6 +190,7 @@ enum Hit {
     SelectBlur,
     SelectFormat,
     SelectFilename,
+    SelectQuality,
     SelectPanel,
     Record,
     Settings,
@@ -214,6 +219,9 @@ enum Hit {
     PatternPlain,
     FormatPng,
     FormatJpeg,
+    QualityLow,
+    QualityMedium,
+    QualityHigh,
     JpegQuality,
     GaussianDensity,
     Recent(usize),
@@ -665,11 +673,11 @@ impl Panel {
                         self.logo.as_ref(),
                         self.logo_width,
                     );
-                    (0.0, [None; 4])
+                    (0.0, [None; SELECT_COUNT])
                 }
                 Page::Welcome => {
                     draw_welcome(&mut ui, root, self.logo.as_ref(), self.logo_width);
-                    (0.0, [None; 4])
+                    (0.0, [None; SELECT_COUNT])
                 }
                 Page::Settings => draw_settings(
                     &mut ui,
@@ -786,6 +794,7 @@ fn select_for_trigger(hit: Hit) -> Option<Select> {
         Hit::SelectBlur => Some(Select::Blur),
         Hit::SelectFormat => Some(Select::Format),
         Hit::SelectFilename => Some(Select::Filename),
+        Hit::SelectQuality => Some(Select::Quality),
         _ => None,
     }
 }
@@ -802,6 +811,10 @@ fn option_belongs(select: Select, hit: Hit) -> bool {
             | (
                 Select::Filename,
                 Hit::PatternShort | Hit::PatternLong | Hit::PatternPlain
+            )
+            | (
+                Select::Quality,
+                Hit::QualityLow | Hit::QualityMedium | Hit::QualityHigh
             )
     )
 }
@@ -852,6 +865,19 @@ fn select_options(select: Select, settings: &Settings) -> SelectOptions {
                 "Screenshot {date} {time}" => 1,
                 "{date}_{time}" => 2,
                 _ => 0,
+            },
+        },
+        Select::Quality => SelectOptions {
+            labels: vec![
+                i18n::t("settings.quality.low"),
+                i18n::t("settings.quality.medium"),
+                i18n::t("settings.quality.high"),
+            ],
+            hits: vec![Hit::QualityLow, Hit::QualityMedium, Hit::QualityHigh],
+            selected: match settings.record_quality {
+                VideoQuality::Low => 0,
+                VideoQuality::Medium => 1,
+                VideoQuality::High => 2,
             },
         },
     }
@@ -1366,6 +1392,9 @@ fn action(hit: Hit) {
         Hit::PatternPlain => update(|s| s.filename_pattern = "{date}_{time}".into()),
         Hit::FormatPng => update(|s| s.image_format = ImageFormat::Png),
         Hit::FormatJpeg => update(|s| s.image_format = ImageFormat::Jpeg),
+        Hit::QualityLow => update(|s| s.record_quality = VideoQuality::Low),
+        Hit::QualityMedium => update(|s| s.record_quality = VideoQuality::Medium),
+        Hit::QualityHigh => update(|s| s.record_quality = VideoQuality::High),
         Hit::JpegQuality | Hit::GaussianDensity => {
             storage::save_settings(&state::with(|s| s.settings.clone()));
         }
@@ -2301,7 +2330,7 @@ fn draw_settings(
     open_select: Option<Select>,
     hex_edit: Option<(ColorField, &str, bool)>,
     height: f32,
-) -> (f32, [Option<Rect>; 4]) {
+) -> (f32, [Option<Rect>; SELECT_COUNT]) {
     ui.glyph_button(
         Hit::Home,
         "g.back",
@@ -2320,7 +2349,7 @@ fn draw_settings(
     ui.clip = content;
 
     let settings = state::with(|s| s.settings.clone());
-    let mut select_rects: [Option<Rect>; 4] = [None; 4];
+    let mut select_rects: [Option<Rect>; SELECT_COUNT] = [None; SELECT_COUNT];
     let mut y = content.top - scroll;
 
     // -- general ------------------------------------------------------------
@@ -2422,7 +2451,13 @@ fn draw_settings(
     col = card(ui, content, y, capture_rows);
     let mut ry = col.top;
     let row = Rect::new(col.left, ry, col.width(), 54.0);
-    setting_row(ui, row, &i18n::t("settings.include_cursor"), None, true);
+    setting_row(
+        ui,
+        row,
+        &i18n::t("settings.include_cursor"),
+        Some(&i18n::t("settings.include_cursor.hint")),
+        true,
+    );
     ui.toggle(
         Hit::ToggleCursor,
         "h.cursor",
@@ -2675,6 +2710,30 @@ fn draw_settings(
         );
     }
 
+    y = col.bottom + 18.0;
+
+    // -- video --------------------------------------------------------------
+    y = section(ui, content, y, &i18n::t("settings.section.video"));
+    col = card(ui, content, y, &[54.0]);
+    let row = Rect::new(col.left, col.top, col.width(), 54.0);
+    setting_row_reserved(
+        ui,
+        row,
+        &i18n::t("settings.record_quality"),
+        Some(&i18n::t("settings.record_quality.hint")),
+        true,
+        150.0,
+    );
+    let choice = Rect::new(row.right - 140.0, row.top, 140.0, 54.0);
+    select_rects[Select::Quality.index()] = Some(choice);
+    let model = select_options(Select::Quality, &settings);
+    ui.select_trigger(
+        Hit::SelectQuality,
+        "select.quality",
+        choice,
+        &model.labels[model.selected],
+        open_select == Some(Select::Quality),
+    );
     y = col.bottom + 18.0;
 
     // -- feedback -----------------------------------------------------------

@@ -54,7 +54,7 @@
 <details>
 <summary><b>Hotkeys and defaults</b></summary>
 
-**Requirements:** Windows 10 version 1803 or later (tested on Windows 10 2004) and Windows 11.
+**Requirements:** Windows 10 version 1803 or later (tested on Windows 10 2004) and Windows 11. Windows Graphics Capture monitor capture needs version 1903 or later; older builds use the capture fallbacks.
 
 **Hotkeys**
 
@@ -86,6 +86,7 @@ Global hotkeys can be changed or cleared in **Settings → Hotkeys**; assigning 
 | File name | `clipo_YYYY-MM-DD_HH-MM-SS.png` (recordings: `.mp4`) |
 | Image format | PNG (JPEG quality 92%) |
 | Recording output | Native resolution, 30 fps, H.264 + AAC MP4 |
+| Recording quality | Medium (Low and High also available) |
 | Recording audio | System audio on, microphone off |
 | Blur style | Gaussian (also pixelate; blur strength 50%) |
 | Shutter sound volume | 25% |
@@ -97,9 +98,10 @@ Global hotkeys can be changed or cleared in **Settings → Hotkeys**; assigning 
 **Other settings**
 
 - Language (English US / Turkish) with flags; accent color and background color (presets or `#RRGGBB`)
-- Start with Windows, mouse cursor capture
+- Start with Windows, mouse cursor in screenshots (recordings always include it)
 - Disable Windows Snipping Tool while clipo runs
 - Copy to clipboard, save to file, screenshots folder (read-only), filename presets
+- Recording quality (Low / Medium / High) in Settings → Video
 - Notifications, sound volume, history limit, auto-delete
 - Folder shortcuts on Home and Open buttons in Settings; recording devices, resolution and frame rate are picked in the `F9` bar and remembered
 - Update check and last-check status; reset with confirmation
@@ -132,8 +134,8 @@ Dev helpers in `scripts\` launch the release build and capture UI screenshots in
 <details>
 <summary><b>Technical notes and credits</b></summary>
 
-- **Capture:** Windows Graphics Capture + Direct3D 11, stitched into one desktop frame for multi-monitor crops. If Windows Graphics Capture cannot start, DXGI Desktop Duplication is tried next (screenshots when the cursor is not requested), then a GDI screen blit.
-- **Recording:** full monitor under the cursor to H.264 + AAC MP4. The live dim veil and top bar on `F9` are excluded from the capture; the system capture border is turned off on Windows 11 builds that support borderless capture. Frames stay on the GPU through Media Foundation, with hardware CPU-frame and software fallbacks. If Windows Graphics Capture cannot start, recording tries DXGI Desktop Duplication for the GPU path before falling back to GDI frames with the same CPU encoding fallbacks; recordings that include the mouse cursor stay on GDI. WASAPI microphone and system loopback mix into one 48 kHz stereo AAC track.
+- **Capture:** Windows Graphics Capture + Direct3D 11 (Windows 10 version 1903 or later), stitched into one desktop frame for multi-monitor crops. If Windows Graphics Capture cannot start, DXGI Desktop Duplication is tried next (screenshots when the cursor is not requested), then a GDI screen blit.
+- **Recording:** full monitor under the cursor to H.264 + AAC MP4. The live dim veil and top bar on `F9` are excluded from the capture; the system capture border is turned off on Windows 11 builds that support borderless capture. Frames stay on the GPU through Media Foundation, with hardware CPU-frame and software fallbacks. Recordings always include the mouse cursor. If Windows Graphics Capture cannot start, recording falls back to DXGI Desktop Duplication with the cursor drawn from its pointer data, then GDI frames with the same CPU encoding fallbacks. WASAPI microphone and system loopback mix into one 48 kHz stereo AAC track.
 - **Quick editor:** Win32 + GDI on an offscreen back buffer, with anti-aliased per-pixel strokes.
 - **Panel and recording bar:** Direct2D on a per-pixel alpha layered window; DirectWrite text with bundled Outfit and a small Twemoji flag subset for the language menu.
 - **Installer and updates:** a separate small Rust exe that installs per user and copies itself as the uninstaller. WinHTTP checks GitHub Releases at startup and every 6 hours; installed copies also refresh the uninstaller and Apps & Features version.

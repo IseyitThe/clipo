@@ -54,7 +54,7 @@
 <details>
 <summary><b>Kısayollar ve varsayılanlar</b></summary>
 
-**Gereksinimler:** Windows 10 sürüm 1803 veya sonrası (Windows 10 2004'te test edildi) ya da Windows 11.
+**Gereksinimler:** Windows 10 sürüm 1803 veya sonrası (Windows 10 2004'te test edildi) ya da Windows 11. Windows Graphics Capture ile monitör yakalama sürüm 1903 veya sonrasını gerektirir; eski sürümler yakalama yedeklerini kullanır.
 
 **Kısayollar**
 
@@ -86,6 +86,7 @@ Global kısayollar **Ayarlar → Kısayollar** bölümünden değiştirilebilir 
 | Dosya adı | `clipo_YYYY-MM-DD_HH-MM-SS.png` (kayıtlar: `.mp4`) |
 | Görsel biçimi | PNG (JPEG kalite %92) |
 | Kayıt çıktısı | Doğal çözünürlük, 30 fps, H.264 + AAC MP4 |
+| Kayıt kalitesi | Orta (Düşük ve Yüksek de var) |
 | Kayıt sesi | Sistem sesi açık, mikrofon kapalı |
 | Bulanıklık biçimi | Bulanık (ayrıca piksel; bulanıklık gücü %50) |
 | Deklanşör ses düzeyi | %25 |
@@ -97,9 +98,10 @@ Global kısayollar **Ayarlar → Kısayollar** bölümünden değiştirilebilir 
 **Diğer ayarlar**
 
 - İngilizce (ABD) / Türkçe dil seçimi ve bayraklar; vurgu rengi ve arka plan rengi (hazır renkler veya `#RRGGBB`)
-- Windows ile başlat, fare imlecini dahil et
+- Windows ile başlat, ekran görüntülerinde fare imlecini dahil et (kayıtlar imleci her zaman içerir)
 - clipo çalışırken Windows Ekran Alıntısı aracını devre dışı bırak
 - Panoya kopyala, dosyaya kaydet, ekran görüntüleri klasörü (salt okunur), dosya adı seçenekleri
+- Kayıt kalitesi (Düşük / Orta / Yüksek), Ayarlar → Video bölümünde
 - Bildirimler, ses düzeyi, geçmiş sınırı, otomatik silme
 - Ana sayfada klasör kısayolları ve Ayarlar'da Aç düğmeleri; kayıt cihazları, çözünürlük ve kare hızı `F9` çubuğunda seçilir ve hatırlanır
 - Güncelleme denetimi ve son denetim durumu; onay isteyerek sıfırlama
@@ -132,8 +134,8 @@ Kurulum dosyası kendini `uninstall.exe` kaldırma programı olarak kopyalar. Uy
 <details>
 <summary><b>Teknik notlar ve lisanslar</b></summary>
 
-- **Yakalama:** Windows Graphics Capture + Direct3D 11; çoklu monitör kırpmaları için tek masaüstü karesine birleştirilir. Windows Graphics Capture başlatılamazsa önce DXGI Desktop Duplication denenir (imleç istenmediğinde ekran görüntüleri için de), son yedek GDI ekran kopyasıdır.
-- **Kayıt:** İmlecin altındaki monitörün tamamı H.264 + AAC MP4 olarak kaydedilir. `F9` üzerindeki canlı karartma ve üst çubuk yakalamaya dahil edilmez; kenarlıksız yakalamayı destekleyen Windows 11 sürümlerinde sistemin yakalama kenarlığı da kapatılır. Kareler Media Foundation üzerinden GPU'da kalır, CPU karelerinde donanım dönüşümü ve yazılım kodlama yedekleri vardır. Windows Graphics Capture başlatılamazsa kayıt, GPU yolu için önce DXGI Desktop Duplication'ı dener; ardından aynı CPU kodlama yedekleriyle GDI karelerine geçer. Fare imlecini dahil eden kayıtlar GDI'da kalır. WASAPI mikrofon ve sistem sesi geri döngüsü tek bir 48 kHz stereo AAC parçasında birleştirilir.
+- **Yakalama:** Windows Graphics Capture + Direct3D 11 (Windows 10 sürüm 1903 veya sonrası); çoklu monitör kırpmaları için tek masaüstü karesine birleştirilir. Windows Graphics Capture başlatılamazsa önce DXGI Desktop Duplication denenir (imleç istenmediğinde ekran görüntüleri için de), son yedek GDI ekran kopyasıdır.
+- **Kayıt:** İmlecin altındaki monitörün tamamı H.264 + AAC MP4 olarak kaydedilir. `F9` üzerindeki canlı karartma ve üst çubuk yakalamaya dahil edilmez; kenarlıksız yakalamayı destekleyen Windows 11 sürümlerinde sistemin yakalama kenarlığı da kapatılır. Kareler Media Foundation üzerinden GPU'da kalır, CPU karelerinde donanım dönüşümü ve yazılım kodlama yedekleri vardır. Kayıtlar fare imlecini her zaman içerir. Windows Graphics Capture başlatılamazsa kayıt, fare imlecini DXGI işaretçi verisinden çizerek DXGI Desktop Duplication'a, ardından aynı CPU kodlama yedekleriyle GDI karelerine geçer. WASAPI mikrofon ve sistem sesi geri döngüsü tek bir 48 kHz stereo AAC parçasında birleştirilir.
 - **Hızlı düzenleyici:** Ekran dışı arka tampon üzerinde Win32 + GDI, piksel başına kenar yumuşatmalı çizimler.
 - **Panel ve kayıt çubuğu:** Piksel başına alfalı, katmanlı pencerede Direct2D; DirectWrite metinleri için paketlenmiş Outfit ve dil menüsü için küçük bir Twemoji bayrak alt kümesi.
 - **Kurulum ve güncellemeler:** Kullanıcı başına kuran ve kendini kaldırma programı olarak kopyalayan ayrı, küçük bir Rust exe'sidir. WinHTTP, başlangıçta ve 6 saatte bir GitHub Releases'i denetler; kurulu kopyalar kaldırma programını ve Uygulamalar ve özelliklerdeki sürümü de günceller.

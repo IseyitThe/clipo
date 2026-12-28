@@ -4,31 +4,41 @@
 //! laptops (this one has Intel + AMD) and per-monitor DPI without us guessing
 //! which adapter drives which output.
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Win32::Foundation::HMODULE;
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_UNKNOWN, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+};
 use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC,
     D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
     D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAP_READ, D3D11_MAP_WRITE, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+    D3D11_VIEWPORT, D3D11CreateDevice, ID3D11Buffer, ID3D11DepthStencilView, ID3D11Device,
+    ID3D11DeviceContext, ID3D11Multithread, ID3D11PixelShader, ID3D11RenderTargetView,
+    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTPUT_DESC,
-    IDXGIDevice, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+    CreateDXGIFactory1, DXGI_ERROR_MORE_DATA, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR,
+    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
+    DXGI_OUTPUT_DESC, IDXGIDevice, IDXGIFactory1, IDXGIOutput, IDXGIOutput1, IDXGIOutputDuplication,
+    IDXGIResource,
 };
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ,
     HMONITOR, MONITORINFO, ReleaseDC, SRCCOPY, SelectObject,
 };
+use windows::Win32::System::Com::IAgileObject;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoGetActivationFactory, RoInitialize};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -85,6 +95,51 @@ fn forced_backend() -> Option<String> {
         .ok()
         .map(|value| value.trim().to_ascii_lowercase())
         .filter(|value| !value.is_empty())
+}
+
+fn wgc_supported() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    if let Some(&supported) = SUPPORTED.get() {
+        return supported;
+    }
+    match GraphicsCaptureSession::IsSupported() {
+        Ok(supported) => {
+            if supported {
+                crate::controller::trace("capture: wgc supported on this device");
+            } else {
+                crate::controller::trace("capture: wgc not supported on this device");
+            }
+            let _ = SUPPORTED.set(supported);
+            supported
+        }
+        // Do not cache a transient error; a later attempt can succeed.
+        Err(error) => {
+            crate::controller::trace(&format!("capture: wgc IsSupported failed: {error:?}"));
+            false
+        }
+    }
+}
+
+/// Open a WGC stream on the calling thread. Recording calls this on the UI
+/// thread so the capture item is created on an STA thread with a message loop.
+pub fn open_preopened_wgc(hmon: HMONITOR, include_cursor: bool) -> Option<CaptureStream> {
+    let forced = forced_backend();
+    if matches!(forced.as_deref(), Some("dda" | "gdi")) || !wgc_supported() {
+        return None;
+    }
+    match MonitorStream::open_hmon(hmon, include_cursor) {
+        Ok(stream) if stream.is_agile() => Some(CaptureStream::Wgc(stream)),
+        Ok(_) => {
+            crate::controller::trace("capture: wgc stream is not agile; using fallback");
+            None
+        }
+        Err(error) => {
+            crate::controller::trace(&format!(
+                "capture: wgc preopen failed: {error:?}"
+            ));
+            None
+        }
+    }
 }
 
 fn create_ctx() -> Result<Ctx> {
@@ -171,7 +226,7 @@ fn with_ctx<T>(f: impl FnOnce(&Ctx) -> Result<T>) -> Result<T> {
 pub fn capture_monitor(monitor: &Monitor, include_cursor: bool) -> Result<Frame> {
     let forced = forced_backend();
     let forced = forced.as_deref();
-    if !matches!(forced, Some("dda" | "gdi")) {
+    if !matches!(forced, Some("dda" | "gdi")) && wgc_supported() {
         match capture_monitor_wgc(monitor, include_cursor) {
             Ok(frame) => return Ok(frame),
             Err(_) => {
@@ -205,7 +260,7 @@ pub fn capture_monitor(monitor: &Monitor, include_cursor: bool) -> Result<Frame>
 }
 
 fn capture_monitor_dda(monitor: &Monitor) -> Result<Frame> {
-    let mut stream = DdaStream::open_hmon(monitor.hmon)?;
+    let mut stream = DdaStream::open_hmon(monitor.hmon, false)?;
     let mut bgra = Vec::new();
     match stream.grab(&mut bgra)? {
         Some((width, height)) => Ok(Frame {
@@ -496,13 +551,17 @@ impl Drop for GdiStream {
 /// DXGI Desktop Duplication stream: GPU frames from the monitor output that
 /// owns `hmon`. Used when Windows Graphics Capture cannot create its item.
 ///
-/// The pointer is not part of the duplicated desktop image, so callers skip
-/// this path when the user wants the mouse cursor included.
+/// The pointer is not part of the duplicated desktop image, so the stream
+/// composites it onto captured frames when `include_cursor` is set.
 pub struct DdaStream {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
     hmon: HMONITOR,
+    include_cursor: bool,
+    pointer_visible: bool,
+    pointer_pos: (i32, i32),
+    overlay: Option<DdaCursorOverlay>,
     staging: Option<ID3D11Texture2D>,
     staged_size: (u32, u32),
     size: (u32, u32),
@@ -539,18 +598,376 @@ unsafe fn find_dda_output(hmon: HMONITOR) -> Result<(windows::Win32::Graphics::D
     }
 }
 
-fn dda_acquire(duplication: &IDXGIOutputDuplication) -> Result<Option<IDXGIResource>> {
+/// DXGI reports the pointer position relative to the output's own top-left,
+/// which is the same coordinate space as the duplicated frame.
+fn pointer_position(info: &DXGI_OUTDUPL_FRAME_INFO) -> (i32, i32) {
+    (info.PointerPosition.Position.x, info.PointerPosition.Position.y)
+}
+
+fn dda_acquire(
+    duplication: &IDXGIOutputDuplication,
+) -> Result<(Option<IDXGIResource>, DXGI_OUTDUPL_FRAME_INFO)> {
     let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
     let mut resource: Option<IDXGIResource> = None;
     match unsafe { duplication.AcquireNextFrame(0, &mut info, &mut resource) } {
-        Ok(()) => Ok(resource),
-        Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => Ok(None),
+        Ok(()) => Ok((resource, info)),
+        Err(error) if error.code() == DXGI_ERROR_WAIT_TIMEOUT => Ok((None, info)),
         Err(error) => Err(error),
     }
 }
 
+const CURSOR_VS: &[u8] = include_bytes!("../assets/shaders/scale_vs.cso");
+const CURSOR_PS: &[u8] = include_bytes!("../assets/shaders/cursor_ps.cso");
+
+struct CursorTexture {
+    width: u32,
+    height: u32,
+    texture: ID3D11Texture2D,
+    view: ID3D11ShaderResourceView,
+}
+
+struct DdaCursorOverlay {
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    params: ID3D11Buffer,
+    alpha: Option<CursorTexture>,
+    xor: Option<CursorTexture>,
+    targets: Vec<(isize, ID3D11RenderTargetView)>,
+}
+
+impl DdaCursorOverlay {
+    fn new(device: &ID3D11Device) -> std::result::Result<Self, String> {
+        unsafe {
+            let mut vs: Option<ID3D11VertexShader> = None;
+            device
+                .CreateVertexShader(CURSOR_VS, None, Some(&mut vs))
+                .map_err(|e| format!("dda cursor vertex shader: {e:?}"))?;
+            let mut ps: Option<ID3D11PixelShader> = None;
+            device
+                .CreatePixelShader(CURSOR_PS, None, Some(&mut ps))
+                .map_err(|e| format!("dda cursor pixel shader: {e:?}"))?;
+            let desc = D3D11_BUFFER_DESC {
+                ByteWidth: 16,
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+                StructureByteStride: 0,
+            };
+            let mut params: Option<ID3D11Buffer> = None;
+            device
+                .CreateBuffer(&desc, None, Some(&mut params))
+                .map_err(|e| format!("dda cursor params: {e:?}"))?;
+            Ok(Self {
+                vs: vs.ok_or_else(|| "dda cursor vertex shader missing".to_string())?,
+                ps: ps.ok_or_else(|| "dda cursor pixel shader missing".to_string())?,
+                params: params.ok_or_else(|| "dda cursor params missing".to_string())?,
+                alpha: None,
+                xor: None,
+                targets: Vec::new(),
+            })
+        }
+    }
+
+    fn cursor_size(&self) -> Option<(u32, u32)> {
+        self.alpha.as_ref().map(|shape| (shape.width, shape.height))
+    }
+
+    fn set_shape(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        width: u32,
+        height: u32,
+        alpha: &[u8],
+        xor: &[u8],
+    ) -> std::result::Result<(), String> {
+        self.alpha = Some(upload_cursor_texture(
+            device,
+            context,
+            self.alpha.take(),
+            width,
+            height,
+            alpha,
+        )?);
+        self.xor = Some(upload_cursor_texture(
+            device,
+            context,
+            self.xor.take(),
+            width,
+            height,
+            xor,
+        )?);
+        Ok(())
+    }
+
+    fn render(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        source: &ID3D11Texture2D,
+        target: &ID3D11Texture2D,
+        rect: (i32, i32, u32, u32),
+        target_size: (u32, u32),
+    ) -> std::result::Result<(), String> {
+        let (Some(alpha), Some(xor)) = (&self.alpha, &self.xor) else {
+            return Err("dda cursor overlay has no shape".into());
+        };
+        unsafe {
+            let mut source_view: Option<ID3D11ShaderResourceView> = None;
+            device
+                .CreateShaderResourceView(source, None, Some(&mut source_view))
+                .map_err(|e| format!("dda source view: {e:?}"))?;
+            let source_view =
+                source_view.ok_or_else(|| "dda source view missing".to_string())?;
+            let key = target.as_raw() as isize;
+            let target_index = match self.targets.iter().position(|(k, _)| *k == key) {
+                Some(index) => index,
+                None => {
+                    let mut view: Option<ID3D11RenderTargetView> = None;
+                    device
+                        .CreateRenderTargetView(target, None, Some(&mut view))
+                        .map_err(|e| format!("dda cursor target view: {e:?}"))?;
+                    if self.targets.len() >= 8 {
+                        self.targets.clear();
+                    }
+                    self.targets.push((
+                        key,
+                        view.ok_or_else(|| "dda cursor target view missing".to_string())?,
+                    ));
+                    self.targets.len() - 1
+                }
+            };
+            let view = self.targets[target_index].1.clone();
+
+            let mut prev_vs: Option<ID3D11VertexShader> = None;
+            let mut prev_ps: Option<ID3D11PixelShader> = None;
+            context.VSGetShader(&mut prev_vs, None, None);
+            context.PSGetShader(&mut prev_ps, None, None);
+            let prev_topology = context.IAGetPrimitiveTopology();
+            let mut vp_count = 0u32;
+            context.RSGetViewports(&mut vp_count, None);
+            let mut prev_viewports = vec![D3D11_VIEWPORT::default(); vp_count as usize];
+            if vp_count > 0 {
+                context.RSGetViewports(&mut vp_count, Some(prev_viewports.as_mut_ptr()));
+            }
+
+            let params = [rect.0, rect.1, rect.2 as i32, rect.3 as i32];
+            context.UpdateSubresource(&self.params, 0, None, params.as_ptr() as _, 0, 0);
+            let targets = [Some(view)];
+            context.OMSetRenderTargets(Some(&targets), None::<&ID3D11DepthStencilView>);
+            let viewport = D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: target_size.0 as f32,
+                Height: target_size.1 as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+            context.RSSetViewports(Some(&[viewport]));
+            context.VSSetShader(&self.vs, None);
+            context.PSSetShader(&self.ps, None);
+            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            let views = [
+                Some(source_view),
+                Some(alpha.view.clone()),
+                Some(xor.view.clone()),
+            ];
+            context.PSSetShaderResources(0, Some(&views));
+            let buffers = [Some(self.params.clone())];
+            context.PSSetConstantBuffers(0, Some(&buffers));
+            context.Draw(3, 0);
+            let none_views: [Option<ID3D11ShaderResourceView>; 3] = [None, None, None];
+            context.PSSetShaderResources(0, Some(&none_views));
+            let none_buffers: [Option<ID3D11Buffer>; 1] = [None];
+            context.PSSetConstantBuffers(0, Some(&none_buffers));
+            let none_targets: [Option<ID3D11RenderTargetView>; 1] = [None];
+            context.OMSetRenderTargets(Some(&none_targets), None::<&ID3D11DepthStencilView>);
+            context.VSSetShader(prev_vs.as_ref(), None);
+            context.PSSetShader(prev_ps.as_ref(), None);
+            context.IASetPrimitiveTopology(prev_topology);
+            if vp_count > 0 {
+                context.RSSetViewports(Some(&prev_viewports[..vp_count as usize]));
+            } else {
+                context.RSSetViewports(None);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn create_cursor_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> std::result::Result<(ID3D11Texture2D, ID3D11ShaderResourceView), String> {
+    unsafe {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        device
+            .CreateTexture2D(&desc, None, Some(&mut texture))
+            .map_err(|e| format!("dda cursor texture: {e:?}"))?;
+        let texture = texture.ok_or_else(|| "dda cursor texture missing".to_string())?;
+        let mut view: Option<ID3D11ShaderResourceView> = None;
+        device
+            .CreateShaderResourceView(&texture, None, Some(&mut view))
+            .map_err(|e| format!("dda cursor view: {e:?}"))?;
+        Ok((
+            texture,
+            view.ok_or_else(|| "dda cursor view missing".to_string())?,
+        ))
+    }
+}
+
+fn upload_cursor_texture(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+    current: Option<CursorTexture>,
+    width: u32,
+    height: u32,
+    data: &[u8],
+) -> std::result::Result<CursorTexture, String> {
+    let (texture, view) = match current {
+        Some(shape) if shape.width == width && shape.height == height => (shape.texture, shape.view),
+        _ => create_cursor_texture(device, width, height)?,
+    };
+    unsafe {
+        context.UpdateSubresource(
+            &texture,
+            0,
+            None,
+            data.as_ptr() as _,
+            width * 4,
+            0,
+        );
+    }
+    Ok(CursorTexture {
+        width,
+        height,
+        texture,
+        view,
+    })
+}
+
+fn read_pointer_shape(
+    duplication: &IDXGIOutputDuplication,
+    size: u32,
+) -> std::result::Result<(Vec<u8>, DXGI_OUTDUPL_POINTER_SHAPE_INFO), String> {
+    let mut capacity = size.max(1);
+    let mut data = vec![0u8; capacity as usize];
+    let mut shape = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
+    let mut required = 0u32;
+    for _ in 0..2 {
+        match unsafe {
+            duplication.GetFramePointerShape(
+                capacity,
+                data.as_mut_ptr() as _,
+                &mut required,
+                &mut shape,
+            )
+        } {
+            Ok(()) => {
+                if required > 0 && required <= capacity {
+                    data.truncate(required as usize);
+                }
+                return Ok((data, shape));
+            }
+            Err(error) if error.code() == DXGI_ERROR_MORE_DATA && required > capacity => {
+                capacity = required;
+                data.resize(capacity as usize, 0);
+            }
+            Err(error) => return Err(format!("dda pointer shape: {error:?}")),
+        }
+    }
+    Err("dda pointer shape needs more data".into())
+}
+
+/// Convert a DXGI pointer shape into two small BGRA textures: opaque/alpha
+/// pixels for normal blending and XOR pixels (inverted cursor parts).
+fn decode_cursor_shape(
+    data: &[u8],
+    shape: &DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+) -> Option<(Vec<u8>, Vec<u8>, u32, u32)> {
+    let width = shape.Width;
+    if width == 0 || width > 1024 || shape.Height == 0 || shape.Height > 2048 {
+        return None;
+    }
+    let pitch = shape.Pitch as usize;
+    let kind = shape.Type;
+    if kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32 {
+        if shape.Height % 2 != 0 {
+            return None;
+        }
+        let height = shape.Height / 2;
+        let row_bytes = (width as usize).div_ceil(8);
+        let plane = pitch.checked_mul(height as usize)?;
+        if pitch < row_bytes || data.len() < plane * 2 {
+            return None;
+        }
+        let mut alpha = vec![0u8; width as usize * height as usize * 4];
+        let mut xor = vec![0u8; alpha.len()];
+        for y in 0..height as usize {
+            for x in 0..width as usize {
+                let byte = y * pitch + x / 8;
+                let bit = 1u8 << (7 - (x % 8));
+                let and = data[byte] & bit != 0;
+                let xor_bit = data[plane + byte] & bit != 0;
+                let offset = (y * width as usize + x) * 4;
+                match (and as u8) + (xor_bit as u8) * 2 {
+                    0 => alpha[offset..offset + 4].copy_from_slice(&[0, 0, 0, 255]),
+                    2 => alpha[offset..offset + 4].copy_from_slice(&[255, 255, 255, 255]),
+                    3 => xor[offset..offset + 4].copy_from_slice(&[255, 255, 255, 255]),
+                    _ => {}
+                }
+            }
+        }
+        return Some((alpha, xor, width, height));
+    }
+    let height = shape.Height;
+    let row_bytes = width as usize * 4;
+    if pitch < row_bytes || data.len() < pitch.checked_mul(height as usize)? {
+        return None;
+    }
+    let mut alpha = vec![0u8; row_bytes * height as usize];
+    let mut xor = vec![0u8; alpha.len()];
+    for y in 0..height as usize {
+        let src = &data[y * pitch..y * pitch + row_bytes];
+        let dst = y * row_bytes;
+        if kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 as u32 {
+            alpha[dst..dst + row_bytes].copy_from_slice(src);
+        } else if kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0 as u32 {
+            for x in 0..width as usize {
+                let i = x * 4;
+                let pixel = [src[i], src[i + 1], src[i + 2], 255];
+                if src[i + 3] == 0 {
+                    alpha[dst + i..dst + i + 4].copy_from_slice(&pixel);
+                } else {
+                    xor[dst + i..dst + i + 4].copy_from_slice(&pixel);
+                }
+            }
+        } else {
+            return None;
+        }
+    }
+    Some((alpha, xor, width, height))
+}
+
 impl DdaStream {
-    pub fn open_hmon(hmon: HMONITOR) -> Result<Self> {
+    pub fn open_hmon(hmon: HMONITOR, include_cursor: bool) -> Result<Self> {
         if hmon.0.is_null() {
             return Err(windows::Win32::Foundation::E_FAIL.into());
         }
@@ -597,6 +1014,10 @@ impl DdaStream {
             context,
             duplication,
             hmon,
+            include_cursor,
+            pointer_visible: false,
+            pointer_pos: (0, 0),
+            overlay: None,
             staging: None,
             staged_size: (0, 0),
             size: (width, height),
@@ -613,7 +1034,8 @@ impl DdaStream {
     }
 
     pub fn grab_gpu(&mut self, target: &ID3D11Texture2D) -> Result<Option<(u32, u32)>> {
-        let Some(resource) = dda_acquire(&self.duplication)? else {
+        let (resource, info) = dda_acquire(&self.duplication)?;
+        let Some(resource) = resource else {
             if !self.seeded {
                 let frame = self.seed_gpu(target)?;
                 self.seeded = true;
@@ -626,7 +1048,39 @@ impl DdaStream {
             let texture: ID3D11Texture2D = resource.cast()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             unsafe { texture.GetDesc(&mut desc) };
-            unsafe { self.context.CopyResource(target, &texture) };
+            if self.include_cursor {
+                self.update_pointer(&info);
+            }
+            let device = self.device.clone();
+            let context = self.context.clone();
+            let mut drawn = false;
+            let cursor = self.overlay.as_ref().and_then(|overlay| overlay.cursor_size());
+            if self.include_cursor && self.pointer_visible {
+                if let (Some(overlay), Some((width, height))) =
+                    (self.overlay.as_mut(), cursor)
+                {
+                    let rect = (self.pointer_pos.0, self.pointer_pos.1, width, height);
+                    match overlay.render(
+                        &device,
+                        &context,
+                        &texture,
+                        target,
+                        rect,
+                        (desc.Width, desc.Height),
+                    ) {
+                        Ok(()) => drawn = true,
+                        Err(error) => {
+                            crate::controller::trace(&format!(
+                                "capture: dda cursor overlay failed: {error}"
+                            ));
+                            self.overlay = None;
+                        }
+                    }
+                }
+            }
+            if !drawn {
+                unsafe { context.CopyResource(target, &texture) };
+            }
             Ok((desc.Width, desc.Height))
         })();
         drop(resource);
@@ -639,11 +1093,59 @@ impl DdaStream {
         Ok(Some(frame))
     }
 
+    fn update_pointer(&mut self, info: &DXGI_OUTDUPL_FRAME_INFO) {
+        if info.PointerShapeBufferSize > 0 {
+            match read_pointer_shape(&self.duplication, info.PointerShapeBufferSize) {
+                Ok((data, shape)) => match decode_cursor_shape(&data, &shape) {
+                    Some((alpha, xor, width, height)) => {
+                        if self.overlay.is_none() {
+                            match DdaCursorOverlay::new(&self.device) {
+                                Ok(overlay) => self.overlay = Some(overlay),
+                                Err(error) => {
+                                    crate::controller::trace(&format!(
+                                        "capture: dda cursor overlay: {error}"
+                                    ));
+                                    self.overlay = None;
+                                }
+                            }
+                        }
+                        if let Some(overlay) = self.overlay.as_mut() {
+                            if let Err(error) = overlay.set_shape(
+                                &self.device,
+                                &self.context,
+                                width,
+                                height,
+                                &alpha,
+                                &xor,
+                            ) {
+                                crate::controller::trace(&format!(
+                                    "capture: dda cursor overlay failed: {error}"
+                                ));
+                                self.overlay = None;
+                            }
+                        }
+                    }
+                    None => {
+                        crate::controller::trace("capture: dda cursor shape not supported");
+                        self.overlay = None;
+                    }
+                },
+                Err(error) => {
+                    crate::controller::trace(&format!("capture: dda cursor shape: {error}"));
+                }
+            }
+        }
+        if info.LastMouseUpdateTime != 0 {
+            self.pointer_visible = info.PointerPosition.Visible.as_bool();
+            self.pointer_pos = pointer_position(info);
+        }
+    }
+
     /// Desktop Duplication delivers no frame while the screen is static, so
     /// seed the first GPU frame with a one-time GDI blit. Later changes keep
     /// arriving through the duplication stream.
     fn seed_gpu(&mut self, target: &ID3D11Texture2D) -> Result<(u32, u32)> {
-        let mut gdi = GdiStream::open_hmon(self.hmon, false)?;
+        let mut gdi = GdiStream::open_hmon(self.hmon, self.include_cursor)?;
         let mut bgra = Vec::new();
         gdi.grab(&mut bgra)?;
         let (width, height) = gdi.dimensions();
@@ -690,7 +1192,8 @@ impl DdaStream {
     }
 
     pub fn grab(&mut self, bgra: &mut Vec<u8>) -> Result<Option<(u32, u32)>> {
-        let Some(resource) = dda_acquire(&self.duplication)? else {
+        let (resource, _info) = dda_acquire(&self.duplication)?;
+        let Some(resource) = resource else {
             return Ok(None);
         };
         let result = (|| -> Result<(u32, u32)> {
@@ -756,11 +1259,13 @@ pub enum CaptureStream {
 }
 
 impl CaptureStream {
-    /// Open a stream that can deliver GPU textures (WGC or Desktop Duplication).
+    /// Open a GPU fallback stream (Desktop Duplication). WGC is opened first
+    /// on the UI thread with `open_preopened_wgc`.
     pub fn open_gpu_hmon(hmon: HMONITOR, include_cursor: bool) -> Result<Self> {
         Self::open_inner(hmon, include_cursor, true)
     }
 
+    /// Open the CPU recording stream (GDI fallback).
     pub fn open_hmon(hmon: HMONITOR, include_cursor: bool) -> Result<Self> {
         Self::open_inner(hmon, include_cursor, false)
     }
@@ -768,39 +1273,19 @@ impl CaptureStream {
     fn open_inner(hmon: HMONITOR, include_cursor: bool, gpu_only: bool) -> Result<Self> {
         let forced = forced_backend();
         let forced = forced.as_deref();
-        if !matches!(forced, Some("dda" | "gdi")) {
-            match MonitorStream::open_hmon(hmon, include_cursor) {
-                Ok(stream) => return Ok(Self::Wgc(stream)),
-                Err(_) => {
-                    if gpu_only {
-                        crate::controller::trace(
-                            "capture: wgc stream unavailable, trying dxgi desktop duplication",
-                        );
-                    } else {
-                        crate::controller::trace("capture: wgc stream unavailable, trying gdi");
-                    }
-                }
-            }
-        }
         if gpu_only {
             if forced != Some("gdi") {
-                if include_cursor {
-                    crate::controller::trace(
-                        "capture: dxgi desktop duplication skipped because cursor is included",
-                    );
-                } else {
-                    match DdaStream::open_hmon(hmon) {
-                        Ok(stream) => {
-                            crate::controller::trace(
-                                "capture: using dxgi desktop duplication stream",
-                            );
-                            return Ok(Self::Dda(stream));
-                        }
-                        Err(error) => {
-                            crate::controller::trace(&format!(
-                                "capture: dxgi desktop duplication unavailable: {error:?}"
-                            ));
-                        }
+                match DdaStream::open_hmon(hmon, include_cursor) {
+                    Ok(stream) => {
+                        crate::controller::trace(
+                            "capture: using dxgi desktop duplication stream",
+                        );
+                        return Ok(Self::Dda(stream));
+                    }
+                    Err(error) => {
+                        crate::controller::trace(&format!(
+                            "capture: dxgi desktop duplication unavailable: {error:?}"
+                        ));
                     }
                 }
             }
@@ -862,6 +1347,8 @@ pub struct MonitorStream {
     _item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
     staging: Option<ID3D11Texture2D>,
     staged_size: (u32, u32),
     size: (u32, u32),
@@ -894,11 +1381,21 @@ impl MonitorStream {
                 _item: item,
                 pool,
                 session,
+                device: ctx.device.clone(),
+                context: ctx.context.clone(),
                 staging: None,
                 staged_size: (0, 0),
                 size: (size.Width as u32, size.Height as u32),
             })
         })
+    }
+
+    /// True when every WinRT object in the stream can be used from the MTA
+    /// recording worker after being created on the UI thread.
+    fn is_agile(&self) -> bool {
+        self._item.cast::<IAgileObject>().is_ok()
+            && self.pool.cast::<IAgileObject>().is_ok()
+            && self.session.cast::<IAgileObject>().is_ok()
     }
 
     /// Native pixel size of the captured monitor.
@@ -909,7 +1406,7 @@ impl MonitorStream {
     /// The Direct3D device and context that Windows Graphics Capture delivers
     /// frames on, so an encoder can consume the textures without a CPU copy.
     pub fn d3d(&self) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
-        with_ctx(|ctx| Ok((ctx.device.clone(), ctx.context.clone())))
+        Ok((self.device.clone(), self.context.clone()))
     }
 
     /// Copy the newest captured frame straight into `target` on the GPU.
@@ -931,10 +1428,9 @@ impl MonitorStream {
             texture.GetDesc(&mut desc);
             (texture, desc.Width, desc.Height)
         };
-        with_ctx(|ctx| unsafe {
-            ctx.context.CopyResource(target, &texture);
-            Ok((width, height))
-        })?;
+        unsafe {
+            self.context.CopyResource(target, &texture);
+        }
         Ok(Some((width, height)))
     }
 
@@ -953,7 +1449,7 @@ impl MonitorStream {
         };
         let staging = &mut self.staging;
         let staged_size = &mut self.staged_size;
-        with_ctx(|ctx| unsafe {
+        unsafe {
             let surface = frame.Surface()?;
             let access: windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess =
                 surface.cast()?;
@@ -970,14 +1466,16 @@ impl MonitorStream {
                 desc.MipLevels = 1;
                 desc.ArraySize = 1;
                 let mut created: Option<ID3D11Texture2D> = None;
-                ctx.device.CreateTexture2D(&desc, None, Some(&mut created))?;
+                self.device.CreateTexture2D(&desc, None, Some(&mut created))?;
                 *staging = created;
                 *staged_size = (width, height);
             }
-            let staging = staging.as_ref().ok_or_else(windows::core::Error::from_thread)?;
-            ctx.context.CopyResource(staging, &texture);
+            let staging = staging
+                .as_ref()
+                .ok_or_else(windows::core::Error::from_thread)?;
+            self.context.CopyResource(staging, &texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            ctx.context
+            self.context
                 .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             let row_bytes = width as usize * 4;
             let total = row_bytes * height as usize;
@@ -989,9 +1487,9 @@ impl MonitorStream {
                 let slice = std::slice::from_raw_parts(row_ptr, row_bytes);
                 bgra.extend_from_slice(slice);
             }
-            ctx.context.Unmap(staging, 0);
+            self.context.Unmap(staging, 0);
             Ok(Some((width, height)))
-        })
+        }
     }
 }
 
@@ -1045,5 +1543,70 @@ pub fn intersect(a: &RectI, b: &RectI) -> Option<RectI> {
         None
     } else {
         Some(RectI::new(x, y, right - x, bottom - y))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape(kind: i32, width: u32, height: u32, pitch: u32) -> DXGI_OUTDUPL_POINTER_SHAPE_INFO {
+        DXGI_OUTDUPL_POINTER_SHAPE_INFO {
+            Type: kind as u32,
+            Width: width,
+            Height: height,
+            Pitch: pitch,
+            HotSpot: Default::default(),
+        }
+    }
+
+    #[test]
+    fn color_cursor_keeps_pixels() {
+        let data = [9u8, 8, 7, 128];
+        let info = shape(DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0, 1, 1, 4);
+        let (alpha, xor, width, height) = decode_cursor_shape(&data, &info).unwrap();
+        assert_eq!((width, height), (1, 1));
+        assert_eq!(alpha, vec![9, 8, 7, 128]);
+        assert_eq!(xor, vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn masked_color_cursor_splits_alpha_and_xor() {
+        let data = [10u8, 20, 30, 0, 1, 2, 3, 255];
+        let info = shape(DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0, 2, 1, 8);
+        let (alpha, xor, width, height) = decode_cursor_shape(&data, &info).unwrap();
+        assert_eq!((width, height), (2, 1));
+        assert_eq!(&alpha[..4], &[10, 20, 30, 255]);
+        assert_eq!(&alpha[4..], &[0, 0, 0, 0]);
+        assert_eq!(&xor[..4], &[0, 0, 0, 0]);
+        assert_eq!(&xor[4..], &[1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn pointer_position_stays_output_relative() {
+        let info = DXGI_OUTDUPL_FRAME_INFO {
+            PointerPosition: windows::Win32::Graphics::Dxgi::DXGI_OUTDUPL_POINTER_POSITION {
+                Position: windows::Win32::Foundation::POINT { x: 1920, y: 300 },
+                Visible: windows::core::BOOL(1),
+            },
+            ..Default::default()
+        };
+        assert_eq!(pointer_position(&info), (1920, 300));
+    }
+
+    #[test]
+    fn monochrome_cursor_decodes_masks() {
+        // 8x1 cursor: black, transparent, white, invert, then black padding.
+        let data = [0x50u8, 0x30];
+        let info = shape(DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0, 8, 2, 1);
+        let (alpha, xor, width, height) = decode_cursor_shape(&data, &info).unwrap();
+        assert_eq!((width, height), (8, 1));
+        let pixel = |buf: &[u8], x: usize| buf[x * 4..x * 4 + 4].to_vec();
+        assert_eq!(pixel(&alpha, 0), vec![0, 0, 0, 255]);
+        assert_eq!(pixel(&alpha, 1), vec![0, 0, 0, 0]);
+        assert_eq!(pixel(&alpha, 2), vec![255, 255, 255, 255]);
+        assert_eq!(pixel(&alpha, 3), vec![0, 0, 0, 0]);
+        assert_eq!(pixel(&xor, 3), vec![255, 255, 255, 255]);
+        assert_eq!(pixel(&xor, 0), vec![0, 0, 0, 0]);
     }
 }

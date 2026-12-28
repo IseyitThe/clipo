@@ -46,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
 use crate::audio::{self, DeviceList, Source, CHANNELS, SAMPLE_RATE};
-use crate::capture::CaptureStream;
+use crate::capture::{self, CaptureStream};
 use crate::monitor::{self, Monitor};
 use crate::panel::render::{Font, Rect, Renderer};
 use crate::panel::ui::TEXT_FAMILY;
@@ -864,6 +864,7 @@ struct AudioConfig {
     audio_device: String,
     height: u32,
     fps: u32,
+    quality: storage::VideoQuality,
 }
 
 fn begin_recording() {
@@ -882,7 +883,6 @@ fn begin_recording() {
     let worker_stop = Arc::clone(&stop);
     let worker_path = path.clone();
     let hmon = monitor.hmon.0 as isize;
-    let include_cursor = settings.include_cursor;
     let audio_cfg = AudioConfig {
         mic: settings.record_mic,
         audio: settings.record_system_audio,
@@ -890,6 +890,7 @@ fn begin_recording() {
         audio_device: settings.record_output_device.clone(),
         height: settings.record_height,
         fps: effective_fps(settings.record_fps),
+        quality: settings.record_quality,
     };
     // Take the dim overlay off screen before the capture worker starts so it
     // can never end up in a frame.
@@ -902,8 +903,12 @@ fn begin_recording() {
     // Hand input back before the worker starts capturing, so a game that
     // pauses on focus loss is already live in the first frames.
     restore_foreground(previous_foreground);
+    // Recordings always show the mouse cursor; the setting only affects screenshots.
+    // Create the WGC item and session on this STA UI thread; the encoder
+    // worker only consumes frames from the free-threaded frame pool.
+    let preopened_wgc = SendWgc(capture::open_preopened_wgc(monitor.hmon, true));
     let handle = std::thread::spawn(move || {
-        worker(worker_path, hmon, include_cursor, audio_cfg, worker_stop)
+        worker(worker_path, hmon, audio_cfg, worker_stop, preopened_wgc)
     });
     unregister_ready_hotkeys();
     with_rec(|rec| {
@@ -2516,12 +2521,19 @@ fn audio_thread(
 // Capture + encode worker
 // ---------------------------------------------------------------------------
 
+struct SendWgc(Option<CaptureStream>);
+
+// The WGC stream is created on the UI thread. Its device is multithread-
+// protected, its frame pool is free-threaded, and open_preopened_wgc verifies
+// that the WinRT objects are agile before handing the stream to the worker.
+unsafe impl Send for SendWgc {}
+
 fn worker(
     path: PathBuf,
     hmon: isize,
-    include_cursor: bool,
     audio_cfg: AudioConfig,
     stop: Arc<AtomicBool>,
+    wgc: SendWgc,
 ) -> Result<RecInfo, String> {
     let com_initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let mf_started = unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }.is_ok();
@@ -2531,7 +2543,7 @@ fn worker(
         }
         return Err("Media Foundation could not start".into());
     }
-    let result = run_recording(&path, hmon, include_cursor, &audio_cfg, &stop);
+    let result = run_recording(&path, hmon, &audio_cfg, &stop, wgc.0);
     unsafe {
         let _ = MFShutdown();
     }
@@ -2570,14 +2582,14 @@ fn target_resolution(width: u32, height: u32, requested_height: u32) -> (u32, u3
 fn run_recording(
     path: &std::path::Path,
     hmon: isize,
-    include_cursor: bool,
     audio_cfg: &AudioConfig,
     stop: &Arc<AtomicBool>,
+    mut wgc: Option<CaptureStream>,
 ) -> Result<RecInfo, String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    match run_recording_gpu(path, hmon, include_cursor, audio_cfg, stop) {
+    match run_recording_gpu(path, hmon, audio_cfg, stop, &mut wgc) {
         Ok(info) => return Ok(info),
         Err(AttemptErr::Fatal(error)) => return Err(error),
         Err(AttemptErr::Fallback(reason)) => {
@@ -2587,7 +2599,7 @@ fn run_recording(
             let _ = std::fs::remove_file(path);
         }
     }
-    match run_recording_cpu(path, hmon, include_cursor, audio_cfg, stop, true) {
+    match run_recording_cpu(path, hmon, audio_cfg, stop, &mut wgc, true) {
         Ok(info) => Ok(info),
         Err(AttemptErr::Fatal(error)) => Err(error),
         Err(AttemptErr::Fallback(reason)) => {
@@ -2595,7 +2607,7 @@ fn run_recording(
                 "record: cpu hardware unavailable ({reason}); trying software"
             ));
             let _ = std::fs::remove_file(path);
-            match run_recording_cpu(path, hmon, include_cursor, audio_cfg, stop, false) {
+            match run_recording_cpu(path, hmon, audio_cfg, stop, &mut wgc, false) {
                 Ok(info) => Ok(info),
                 Err(AttemptErr::Fallback(error)) | Err(AttemptErr::Fatal(error)) => Err(error),
             }
@@ -2756,6 +2768,7 @@ impl MfGpuSink {
         height: u32,
         with_audio: bool,
         fps: u32,
+        quality: storage::VideoQuality,
     ) -> Result<Self, String> {
         unsafe {
             let wide = HSTRING::from(path.to_string_lossy().to_string());
@@ -2763,7 +2776,7 @@ impl MfGpuSink {
                 MFCreateSinkWriterFromURL(&wide, None::<&IMFByteStream>, Some(attributes))
                     .map_err(|e| format!("gpu sink writer: {e:?}"))?;
             let (stream_index, audio_parts) =
-                setup_sink_streams(&writer, width, height, with_audio, fps)?;
+                setup_sink_streams(&writer, width, height, with_audio, fps, quality)?;
             writer
                 .BeginWriting()
                 .map_err(|e| format!("gpu begin writing: {e:?}"))?;
@@ -2828,17 +2841,33 @@ impl MfGpuSink {
 fn run_recording_gpu(
     path: &std::path::Path,
     hmon: isize,
-    include_cursor: bool,
+    audio_cfg: &AudioConfig,
+    stop: &Arc<AtomicBool>,
+    wgc: &mut Option<CaptureStream>,
+) -> Result<RecInfo, AttemptErr> {
+    let hmon = windows::Win32::Graphics::Gdi::HMONITOR(hmon as *mut core::ffi::c_void);
+    let mut stream = match wgc.take() {
+        Some(stream) => stream,
+        None => CaptureStream::open_gpu_hmon(hmon, true).map_err(|_| {
+            crate::controller::trace("record: gpu capture unavailable, trying fallback");
+            AttemptErr::Fallback(
+                "Could not open Windows Graphics Capture or DXGI Desktop Duplication".to_string(),
+            )
+        })?,
+    };
+    let result = run_recording_gpu_with_stream(path, &mut stream, audio_cfg, stop);
+    if matches!(result, Err(AttemptErr::Fallback(_))) && matches!(&stream, CaptureStream::Wgc(_)) {
+        *wgc = Some(stream);
+    }
+    result
+}
+
+fn run_recording_gpu_with_stream(
+    path: &std::path::Path,
+    stream: &mut CaptureStream,
     audio_cfg: &AudioConfig,
     stop: &Arc<AtomicBool>,
 ) -> Result<RecInfo, AttemptErr> {
-    let hmon = windows::Win32::Graphics::Gdi::HMONITOR(hmon as *mut core::ffi::c_void);
-    let mut stream = CaptureStream::open_gpu_hmon(hmon, include_cursor).map_err(|_| {
-        crate::controller::trace("record: gpu capture unavailable, trying fallback");
-        AttemptErr::Fallback(
-            "Could not open Windows Graphics Capture or DXGI Desktop Duplication".to_string(),
-        )
-    })?;
     let (width, height) = stream.dimensions();
     if width == 0 || height == 0 {
         return Err(AttemptErr::Fallback("capture has no size".into()));
@@ -2885,7 +2914,16 @@ fn run_recording_gpu(
 
     let attributes = unsafe { sink_attributes(Some(&manager)) }.map_err(AttemptErr::Fallback)?;
     let with_audio = audio_cfg.mic || audio_cfg.audio;
-    let mut sink = MfGpuSink::new(path, &attributes, out_w, out_h, with_audio, fps).map_err(
+    let mut sink = MfGpuSink::new(
+        path,
+        &attributes,
+        out_w,
+        out_h,
+        with_audio,
+        fps,
+        audio_cfg.quality,
+    )
+    .map_err(
         |error| {
             if error.starts_with("audio") {
                 AttemptErr::Fatal(error)
@@ -3058,17 +3096,33 @@ fn run_recording_gpu(
 fn run_recording_cpu(
     path: &std::path::Path,
     hmon: isize,
-    include_cursor: bool,
+    audio_cfg: &AudioConfig,
+    stop: &Arc<AtomicBool>,
+    wgc: &mut Option<CaptureStream>,
+    hardware: bool,
+) -> Result<RecInfo, AttemptErr> {
+    let hmon = windows::Win32::Graphics::Gdi::HMONITOR(hmon as *mut core::ffi::c_void);
+    let mut stream = match wgc.take() {
+        Some(stream) => stream,
+        None => CaptureStream::open_hmon(hmon, true).map_err(|e| {
+            crate::controller::trace(&format!("record: capture open failed: {e:?}"));
+            AttemptErr::Fatal("Could not open screen capture".to_string())
+        })?,
+    };
+    let result = run_recording_cpu_with_stream(path, &mut stream, audio_cfg, stop, hardware);
+    if matches!(result, Err(AttemptErr::Fallback(_))) && matches!(&stream, CaptureStream::Wgc(_)) {
+        *wgc = Some(stream);
+    }
+    result
+}
+
+fn run_recording_cpu_with_stream(
+    path: &std::path::Path,
+    stream: &mut CaptureStream,
     audio_cfg: &AudioConfig,
     stop: &Arc<AtomicBool>,
     hardware: bool,
 ) -> Result<RecInfo, AttemptErr> {
-    let hmon = windows::Win32::Graphics::Gdi::HMONITOR(hmon as *mut core::ffi::c_void);
-    let mut stream = CaptureStream::open_hmon(hmon, include_cursor).map_err(|e| {
-        crate::controller::trace(&format!("record: capture open failed: {e:?}"));
-        AttemptErr::Fatal("Could not open screen capture".to_string())
-    })?;
-
     let mut bgra: Vec<u8> = Vec::new();
     let deadline = Instant::now() + Duration::from_millis(1500);
     let (width, height) = loop {
@@ -3111,6 +3165,7 @@ fn run_recording_cpu(
         out_h,
         with_audio,
         fps,
+        audio_cfg.quality,
         attributes.as_ref(),
     )
     .map_err(|error| {
@@ -3302,6 +3357,15 @@ struct MfSink {
     audio: Option<AudioStream>,
 }
 
+fn video_bitrate(width: u32, height: u32, fps: u32, quality: storage::VideoQuality) -> u32 {
+    let (factor, min, max) = match quality {
+        storage::VideoQuality::Low => (1u64, 1_000_000u64, 8_000_000u64),
+        storage::VideoQuality::Medium => (2, 1_000_000, 16_000_000),
+        storage::VideoQuality::High => (4, 2_000_000, 24_000_000),
+    };
+    ((width as u64 * height as u64 * factor * fps as u64 / 30).clamp(min, max)) as u32
+}
+
 /// Add the H.264 video and optional AAC audio streams to a sink writer.
 /// Shared by the CPU-memory and GPU-texture recording paths.
 unsafe fn setup_sink_streams(
@@ -3310,6 +3374,7 @@ unsafe fn setup_sink_streams(
     height: u32,
     with_audio: bool,
     fps: u32,
+    quality: storage::VideoQuality,
 ) -> Result<(u32, Option<(u32, IMFSample, IMFMediaBuffer)>), String> {
     unsafe {
     let fps64 = fps as u64;
@@ -3320,8 +3385,7 @@ unsafe fn setup_sink_streams(
     output
         .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)
         .map_err(|e| format!("codec: {e:?}"))?;
-    let bitrate =
-        ((width as u64 * height as u64 * 4 * fps64 / 30).clamp(2_000_000, 24_000_000)) as u32;
+    let bitrate = video_bitrate(width, height, fps, quality);
     output
         .SetUINT32(&MF_MT_AVG_BITRATE, bitrate)
         .map_err(|e| format!("bitrate: {e:?}"))?;
@@ -3514,6 +3578,7 @@ impl MfSink {
         height: u32,
         with_audio: bool,
         fps: u32,
+        quality: storage::VideoQuality,
         attributes: Option<&IMFAttributes>,
     ) -> Result<Self, String> {
         unsafe {
@@ -3522,7 +3587,7 @@ impl MfSink {
                 MFCreateSinkWriterFromURL(&wide, None::<&IMFByteStream>, attributes)
                     .map_err(|e| format!("sink writer: {e:?}"))?;
             let (stream_index, audio_parts) =
-                setup_sink_streams(&writer, width, height, with_audio, fps)?;
+                setup_sink_streams(&writer, width, height, with_audio, fps, quality)?;
             writer
                 .BeginWriting()
                 .map_err(|e| format!("begin writing: {e:?}"))?;
@@ -3610,6 +3675,19 @@ mod tests {
         assert_eq!(format_duration(0), "00:00");
         assert_eq!(format_duration(65), "01:05");
         assert_eq!(format_duration(3600 + 61), "1:01:01");
+    }
+
+    #[test]
+    fn video_quality_scales_bitrate() {
+        use storage::VideoQuality::{High, Low, Medium};
+        assert_eq!(video_bitrate(1920, 1080, 30, Low), 2_073_600);
+        assert_eq!(video_bitrate(1920, 1080, 30, Medium), 4_147_200);
+        assert_eq!(video_bitrate(1920, 1080, 30, High), 8_294_400);
+        assert_eq!(video_bitrate(1920, 1080, 60, Medium), 8_294_400);
+        assert_eq!(video_bitrate(3840, 2160, 60, Medium), 16_000_000);
+        assert_eq!(video_bitrate(3840, 2160, 60, High), 24_000_000);
+        assert_eq!(video_bitrate(640, 480, 30, Low), 1_000_000);
+        assert_eq!(video_bitrate(320, 240, 30, High), 2_000_000);
     }
 
     #[test]

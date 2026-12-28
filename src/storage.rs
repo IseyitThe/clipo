@@ -38,6 +38,15 @@ pub enum BlurStyle {
     Gaussian,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoQuality {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct HotkeyConfig {
@@ -134,6 +143,8 @@ pub struct Settings {
     pub record_height: u32,
     /// Recording frame rate: 30 or 60.
     pub record_fps: u32,
+    /// H.264 bitrate target: Low, Medium (default) or High.
+    pub record_quality: VideoQuality,
 
     pub hotkeys: HotkeyConfig,
 }
@@ -174,6 +185,7 @@ impl Default for Settings {
             record_output_device: String::new(),
             record_height: 0,
             record_fps: 30,
+            record_quality: VideoQuality::Medium,
 
             hotkeys: HotkeyConfig::default(),
         }
@@ -392,6 +404,14 @@ mod tests {
         assert!(s.accent.is_empty());
         assert!(s.background.is_empty());
         assert!(!s.disable_snipping_tool);
+        assert_eq!(s.record_quality, VideoQuality::Medium);
+    }
+
+    #[test]
+    fn old_settings_default_to_medium_video_quality() {
+        let s: Settings = serde_json::from_str(r#"{"record_fps":60}"#).unwrap();
+        assert_eq!(s.record_fps, 60);
+        assert_eq!(s.record_quality, VideoQuality::Medium);
     }
 
     #[test]
